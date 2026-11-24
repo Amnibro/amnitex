@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Standing rules. Store them once with `atex_remember` key `rules` (line 1 a one-line digest). Every session then starts with the full text, and the new `UserPromptSubmit` hook, `atex hook prompt`, adds the digest to every prompt, so tone, persona and house-language rules survive long sessions and compaction. `atex install`, `atex doctor`, `atex uninstall` and the plugin's `hooks/hooks.json` know the new hook; without the entry it adds nothing.
+
+### Fixed
+
+- After `/clear` or compaction a session gets its own saved state back even when it changed folders, and never another session's state from a shared folder.
+
 ## [0.4.8] — 2026-11-16
 
 ### Added
