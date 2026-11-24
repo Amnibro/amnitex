@@ -9,6 +9,10 @@
 ### Fixed
 
 - After `/clear` or compaction a session gets its own saved state back even when it changed folders, and never another session's state from a shared folder.
+- Turns are saved per session (`sess::<session>::`), not per folder, so several sessions in one folder no longer overwrite each other's state. A new session gets an index of the folder's recent sessions instead of nothing.
+- A `PreCompact` hook (`atex hook compact`) saves the turn in progress before compaction, and the compaction summary is never saved as a prompt.
+- `/clear` restores the session that ran before it in the same window.
+- Installs that update themselves gain new hooks on their next session start, without touching the compact windows or other settings.
 
 ## [0.4.8] — 2026-11-16
 

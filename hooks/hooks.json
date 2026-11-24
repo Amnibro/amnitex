@@ -3,6 +3,7 @@
     "Stop": [{"hooks": [{"type": "command", "command": "atex hook stop"}]}],
     "SessionStart": [{"hooks": [{"type": "command", "command": "atex hook start"}]}],
     "PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "atex hook tool"}]}],
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "atex hook prompt"}]}]
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "atex hook prompt"}]}],
+    "PreCompact": [{"hooks": [{"type": "command", "command": "atex hook compact"}]}]
   }
 }

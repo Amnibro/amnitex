@@ -1153,7 +1153,7 @@ fn je_emit(d json::Doc&, n int, out byte[>..]&, ind int) {
 	else if k == 1 { out.append(if d.nodes[n].whole == 1 { "true" } else { "false" }); }
 	else { out.append("null"); }
 }
-fn is_atex_hook(cmd const byte[:]) bool { find(cmd, "atex-cursor") >= 0 || (find(cmd, "atex") >= 0 && (find(cmd, " hook stop") >= 0 || find(cmd, " hook start") >= 0 || find(cmd, " hook tool") >= 0 || find(cmd, " hook prompt") >= 0)) }
+fn is_atex_hook(cmd const byte[:]) bool { find(cmd, "atex-cursor") >= 0 || (find(cmd, "atex") >= 0 && (find(cmd, " hook stop") >= 0 || find(cmd, " hook start") >= 0 || find(cmd, " hook tool") >= 0 || find(cmd, " hook prompt") >= 0 || find(cmd, " hook compact") >= 0)) }
 fn hooks_merged(d json::Doc&, hn int, rows const byte[>..][:]) byte[>..] {
 	var o = str("{");
 	var any = false;
@@ -1358,10 +1358,10 @@ fn hooks_update(path const byte[:], rows const byte[>..][:], win0 int, seed cons
 		if nm == "hooks" {
 			saw_h = true;
 			val = hooks_merged(d, c, rows);
-		} else if nm == "env" {
+		} else if nm == "env" && win != 3 {
 			saw_e = true;
 			val = obj_set(d, c, window_key(), "", json_str(window_val())[..], win == 1);
-		} else if nm == "modelSettings" && win != 1 {
+		} else if nm == "modelSettings" && win != 1 && win != 3 {
 			saw_m = true;
 			val = obj_set(d, c, haiku_key(), "autoCompactWindow", haiku_val(), hk);
 		} else {
@@ -1385,8 +1385,8 @@ fn claude_rows(bin_path const byte[:], kb_dir const byte[:]) byte[>..][>..] {
 	hook_quote(q, bin_path);
 	var kq byte[>..] = [];
 	hook_quote(kq, kb_dir);
-	for ev in ["Stop", "SessionStart", "PostToolUse", "UserPromptSubmit"] {
-		let kind = if ev == "Stop" { "stop" } else if ev == "SessionStart" { "start" } else if ev == "UserPromptSubmit" { "prompt" } else { "tool" };
+	for ev in ["Stop", "SessionStart", "PostToolUse", "UserPromptSubmit", "PreCompact"] {
+		let kind = if ev == "Stop" { "stop" } else if ev == "SessionStart" { "start" } else if ev == "UserPromptSubmit" { "prompt" } else if ev == "PreCompact" { "compact" } else { "tool" };
 		let ma = if ev == "PostToolUse" { "\"matcher\":\"Bash\"," } else { "" };
 		rows.push(str(ev));
 		rows.push(str("{", ma, "\"hooks\":[{\"type\":\"command\",\"command\":", json_str(str(q, " hook ", kind, " --atex-dir ", kq)[..]), "}]}"));
@@ -1538,6 +1538,7 @@ fn run_doctor() {
 		doctor_row(start_all(d, root), "that hook runs in every session, so the assistant is asked to group tool calls", fails);
 		doctor_row(find(raw[..], " hook tool") >= 0, "hook that keeps long Bash output on disk", fails);
 		doctor_row(find(raw[..], " hook prompt") >= 0, "hook that keeps the standing rules (atex key manual::rules) in every turn", fails);
+		doctor_row(find(raw[..], " hook compact") >= 0, "hook that saves the turn in progress before compaction", fails);
 		let wt = windows_text(d, root, "ok ");
 		write_stdout(if wt.len > 0 { wt } else { str("off compaction setting; Claude Code uses its default\n") });
 		var sv byte[>..] = [];
@@ -1756,14 +1757,30 @@ fn tool_capped(d json::Doc&, root int, cap int, kb_dir const byte[:]) byte[>..] 
 	o.append("}}");
 	o
 }
+fn own_bin(hm const byte[:], bin_arg const byte[:]) byte[>..] {
+	var rd byte[>..] = [];
+	let exe = exe_name();
+	if resource_dir(rd) && rd.len > 0 && file_exists(str(rd, "/", exe)) { str(rd, "/", exe) } else if file_exists(str(hm, "/.local/bin/", exe)) { str(hm, "/.local/bin/", exe) } else { str(bin_arg) }
+}
+fn rewire_claude() {
+	var hm byte[>..] = [];
+	var raw byte[>..] = [];
+	var kq byte[>..] = [];
+	hook_quote(kq, ADIR[..]);
+	let fr = json_str(str(" hook stop --atex-dir ", kq)[..]);
+	if !env("HOME", hm) || hm.len == 0 || !read_file(str(hm, "/.claude/settings.json")[..], raw) || find(raw[..], fr[1..fr.len - 1]) < 0 || find(raw[..], " hook compact --atex-dir") >= 0 { return; }
+	var rd byte[>..] = [];
+	let av = args();
+	let me = if av.len > 0 && resource_dir(rd) { str(rd, "/", base_name(av[0])) } else { str("") };
+	let b = own_bin(hm[..], if me.len > 0 && file_exists(me[..]) { me[..] } else { "" });
+	if b.len > 0 { hooks_update(str(hm, "/.claude/settings.json")[..], claude_rows(b[..], ADIR[..])[..], 3, "{}"); }
+}
 fn run_install(bin_arg const byte[:], kb_dir const byte[:]) {
 	ensure_kb_dirs(kb_dir);
 	load_kb(kb_dir);
 	var hm byte[>..] = [];
 	env("HOME", hm);
-	var rd byte[>..] = [];
-	let exe = exe_name();
-	let bin_path = if resource_dir(rd) && rd.len > 0 && file_exists(str(rd, "/", exe)) { str(rd, "/", exe) } else if file_exists(str(hm, "/.local/bin/", exe)) { str(hm, "/.local/bin/", exe) } else { str(bin_arg) };
+	let bin_path = own_bin(hm[..], bin_arg);
 	var wired = 0;
 	if hm.len > 0 {
 		if wire_json_mcp(str(hm, "/.claude.json")[..], bin_path[..], kb_dir) {
@@ -2012,7 +2029,8 @@ fn save_turn(d json::Doc&, root int) {
 		if r < 0 { continue; }
 		let sc, oks = json::as_bool(ld, json::member(ld, r, "isSidechain"));
 		let mt, okm = json::as_bool(ld, json::member(ld, r, "isMeta"));
-		if (oks && sc) || (okm && mt) { continue; }
+		let cs, okc = json::as_bool(ld, json::member(ld, r, "isCompactSummary"));
+		if (oks && sc) || (okm && mt) || (okc && cs) { continue; }
 		let ty, _ = json::as_string(ld, json::member(ld, r, "type"));
 		let ct = json::member(ld, json::member(ld, r, "message"), "content");
 		if ty == "user" {
@@ -2066,7 +2084,9 @@ fn save_turn(d json::Doc&, root int) {
 	}
 	if prompt.len == 0 { return; }
 	let ps = proj_slug(cwd);
-	let base = str("conv::", ps, "::");
+	let sk = conv_key(d, root);
+	let own = sk[..] != "default";
+	let base = if own { str("sess::", sk, "::") } else { str("conv::", ps, "::") };
 	let ck = str(base, "count");
 	var c = 0;
 	if (kfind(ck[..]) >= 0) { let v, okv = parse_int(trim(entry_text(kfind(ck[..])))); if okv { c = v; } }
@@ -2093,13 +2113,13 @@ fn save_turn(d json::Doc&, root int) {
 	save_kb_entry(str(base, "turn_", c)[..], rec[..]);
 	save_kb_entry(ck[..], str(c)[..]);
 	var stt byte[>..] = [];
-	stt.append("[atex] Restored working state for this project (");
+	stt.append(str("[atex] Restored working state for this ", if own { "session" } else { "project" }, " (")[..]);
 	format(stt, c);
 	stt.append(" saved turns). Older turns: atex_recall key ");
 	stt.append(base[..]);
 	stt.append("turn_<n>, or atex_search.\n");
 	if files.len > 0 {
-		stt.append("Files touched last session:");
+		stt.append(str("Files touched this ", if own { "session" } else { "project" }, ":")[..]);
 		for f in files[max(0, files.len - 20)..] { stt.push(' '); stt.append(f[..]); }
 		stt.push('\n');
 	}
@@ -2113,8 +2133,78 @@ fn save_turn(d json::Doc&, root int) {
 		stt.push('\n');
 	}
 	save_kb_entry(str(base, "latest_state")[..], stt[..]);
-	let sk = conv_key(d, root);
-	if sk[..] != "default" { save_kb_entry(str("sess::", sk, "::base")[..], ps[..]); }
+	if !own { return; }
+	note_session(ps[..], sk[..], c, prompt[..]);
+	var pid byte[>..] = [];
+	if env("CLAUDE_PID", pid) && trim(pid[..]).len > 0 { save_kb_entry(str("sess::pid_", trim(pid[..]))[..], str(sk, "\t", ps, "\t", time_ns())[..]); }
+}
+fn note_session(ps const byte[:], sk const byte[:], turns int, prompt const byte[:]) {
+	let k = str("conv::", ps, "::sessions");
+	var out = str(sk, "\t", time_ns(), "\t", turns, "\t", one_line(prompt, 90));
+	var n = 1;
+	let id = kfind(k[..]);
+	if id >= 0 {
+		let me = str(sk, "\t");
+		for ln in split(entry_text(id), '\n') {
+			if ln.len == 0 || starts_with(ln, me[..]) || n >= 7 { continue; }
+			out.push('\n');
+			out.append(ln);
+			n += 1;
+		}
+	}
+	save_kb_entry(k[..], out[..]);
+}
+fn one_line(s const byte[:], n int) byte[>..] {
+	var o byte[>..] = [];
+	var i = 0;
+	while i < s.len && (o.len < n || (s[i] >= 0x80 && s[i] < 0xC0)) {
+		o.push(if s[i] == '\n' || s[i] == '\t' || s[i] == '\r' { ' ' } else { s[i] });
+		i += 1;
+	}
+	o
+}
+fn field(ln const byte[:], n int) const byte[:] {
+	var s = 0;
+	var k = 0;
+	var i = 0;
+	while i <= ln.len {
+		if i == ln.len || ln[i] == '\t' {
+			if k == n { return ln[s..i]; }
+			k += 1;
+			s = i + 1;
+		}
+		i += 1;
+	}
+	ln[0..0]
+}
+fn ago(ns int) byte[>..] {
+	let m = max(0, ns / 60000000000);
+	if m < 60 { str(m, " min") } else if m < 2880 { str(m / 60, " h") } else { str(m / 1440, " d") }
+}
+fn recent_sessions(ps const byte[:], skip const byte[:]) byte[>..] {
+	var out byte[>..] = [];
+	let id = kfind(str("conv::", ps, "::sessions")[..]);
+	if id < 0 { return out; }
+	let now = time_ns();
+	var n = 0;
+	for ln in split(entry_text(id), '\n') {
+		let sk = field(ln, 0);
+		let at, oka = parse_int(field(ln, 1));
+		if sk.len == 0 || sk == skip || !oka || n >= 5 { continue; }
+		if n == 0 { out.append("[atex] Recent sessions in this folder, newest first. If the user picks one up, atex_recall its key:"); }
+		out.append(str("\n- ", ago(now - at), " ago, ", field(ln, 2), " turns, last prompt \"", field(ln, 3), "\": sess::", sk, "::latest_state")[..]);
+		n += 1;
+	}
+	out
+}
+fn clear_parent(sk const byte[:], ps const byte[:]) byte[>..] {
+	var pid byte[>..] = [];
+	if !env("CLAUDE_PID", pid) || trim(pid[..]).len == 0 { return str(""); }
+	let id = kfind(str("sess::pid_", trim(pid[..]))[..]);
+	if id < 0 { return str(""); }
+	let ln = entry_text(id);
+	let at, oka = parse_int(field(ln, 2));
+	str(if oka && field(ln, 0) != sk && field(ln, 1) == ps && time_ns() - at < 43200000000000 { field(ln, 0) } else { "" })
 }
 fn chain_tip() const byte[:] { "Every reply re-reads your whole context, so use as few replies as you can. Tool calls in one reply run in the order you write them: send the edits, the command that checks them and the reads for your next step together in one reply, not one tool call per reply. A later call still runs when an earlier one fails, so a step that must not follow a failure (a commit, a push, a release, a delete) goes behind && in the same command or in a later reply." }
 fn rules_text(digest bool) byte[>..] {
@@ -2123,11 +2213,17 @@ fn rules_text(digest bool) byte[>..] {
 	let nl = find(t, "\n");
 	str(if digest && nl >= 0 { t[..nl] } else { t })
 }
-fn state_id(d json::Doc&, root int, cwd const byte[:]) int {
-	let sk = conv_key(d, root);
-	let sb = if sk[..] == "default" { -1 } else { kfind(str("sess::", sk, "::base")[..]) };
-	let a = if sb >= 0 { kfind(str("conv::", trim(entry_text(sb)), "::latest_state")[..]) } else { -1 };
-	if a >= 0 { a } else { kfind(str("conv::", proj_slug(cwd), "::latest_state")[..]) }
+fn state_id(sk const byte[:], ps const byte[:]) int {
+	let k = if sk == "default" { str("conv::", ps, "::latest_state") } else { str("sess::", sk, "::latest_state") };
+	kfind(k[..])
+}
+fn start_card(src const byte[:], sk const byte[:], ps const byte[:]) byte[>..] {
+	let prev = if src == "clear" { clear_parent(sk, ps) } else { str("") };
+	let id = if prev.len > 0 { kfind(str("sess::", prev, "::latest_state")[..]) } else if src == "startup" || src == "resume" || src == "clear" { -1 } else { state_id(sk, ps) };
+	var text = rules_text(false);
+	let more = if id >= 0 { str(entry_text(id)) } else if src == "resume" { str("") } else { recent_sessions(ps, sk) };
+	if more.len > 0 { text.append(str(if text.len > 0 { "\n\n" } else { "" }, more)[..]); }
+	text
 }
 fn hook_prompt() {
 	let r = rules_text(true);
@@ -2140,11 +2236,10 @@ fn hook_prompt() {
 	flush_stdout();
 }
 fn hook_start(d json::Doc&, root int) {
+	rewire_claude();
 	let src, _ = json::as_string(d, json::member(d, root, "source"));
 	let cwd, _ = json::as_string(d, json::member(d, root, "cwd"));
-	let id = if src == "startup" || src == "resume" { -1 } else { state_id(d, root, cwd) };
-	var text = rules_text(false);
-	if id >= 0 { text.append(str(if text.len > 0 { "\n\n" } else { "" }, entry_text(id))[..]); }
+	var text = start_card(src, conv_key(d, root)[..], proj_slug(cwd)[..]);
 	if env_int("ATEX_TIP", 1) != 0 { text.append(str(if text.len > 0 { "\n" } else { "" }, "[atex] ", chain_tip())[..]); }
 	if text.len == 0 { return; }
 	var out byte[>..] = [];
@@ -2321,10 +2416,7 @@ fn run_cursor(d json::Doc&, root int) {
 	}
 	if event == "sessionStart" || event == "SessionStart" || event == "start" {
 		let cwd, _ = json::as_string(d, json::member(d, root, "cwd"));
-		let slug = proj_slug(if cwd.len > 0 { cwd } else { "." });
-		let k = str("conv::", slug, "::latest_state");
-		var card = rules_text(false);
-		if kfind(k[..]) >= 0 { card.append(str(if card.len > 0 { "\n\n" } else { "" }, entry_text(kfind(k[..])))[..]); }
+		let card = start_card("", conv_key(d, root)[..], proj_slug(if cwd.len > 0 { cwd } else { "." })[..]);
 		var out byte[>..] = [];
 		out.append("{\"additional_context\":");
 		json::format_string(out, card[..]);
@@ -2409,6 +2501,7 @@ fn run_hook(kind const byte[:]) {
 	if kind == "stop" { hook_stop(d, root); }
 	else if kind == "start" { hook_start(d, root); }
 	else if kind == "prompt" { hook_prompt(); }
+	else if kind == "compact" { hook_stop(d, root); }
 }
 fn is_section(id int) bool {
 	let k = ekey(id);
