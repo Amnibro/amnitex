@@ -19,6 +19,7 @@ var ENTRIES Entry[>..];
 var KIDX dictionary<uint, int>;
 var KARENA byte[>..];
 var GBUILT = false;
+var HY_BUILT = false;
 var VOCAB dictionary<uint, int>;
 var VARENA byte[>..];
 var VOFF int[>..];
@@ -268,6 +269,7 @@ fn build_grid() {
 		finalize_lut();
 		if kb_lock(0) { save_tex(); kb_unlock(); }
 	}
+	HY_BUILT = false;
 	GBUILT = true;
 }
 struct QTerm { w byte[..128], wt int, cell int, syn int }
@@ -399,6 +401,7 @@ fn weigh_term(terms QTerm[>..]&, ti int, n int, ids int[>..]&) int {
 	wt
 }
 fn rank(terms QTerm[>..]&) Hit[>..] {
+	if hy_on() { return hy_rank(terms); }
 	if !GBUILT { build_grid(); }
 	var scores = dictionary<int, int> {};
 	var ids int[>..] = [];
@@ -435,6 +438,9 @@ fn rank(terms QTerm[>..]&) Hit[>..] {
 		for j in 0..nre { if hits[j].score * 2 < best { hits[j].conf = 0; } }
 		sort(hits[..nc]) { a, b => a.conf > b.conf || (a.conf == b.conf && (a.score > b.score || (a.score == b.score && a.id < b.id))) };
 	}
+	dedupe_hits(hits)
+}
+fn dedupe_hits(hits Hit[>..]&) Hit[>..] {
 	var out Hit[>..] = [];
 	for h in hits {
 		let hk = ekey(h.id);
@@ -4101,3 +4107,12 @@ fn main() {
 	}
 }
 ```
+
+Hybrid ranking, used by rank instead of its keyword scoring when the ATEX_RANK environment variable is "hybrid". It scores entries by word-vector similarity plus BM25. Module state, each a flat growable array unless said otherwise (HY_BUILT is already declared beside GBUILT): constants `HYDIM` 512, `HYNZ` 8, `HYWIN` 3, `HYHEADX` 3; the vocabulary, a dictionary from the 64-bit FNV-1a hash of a stem text to its word id (never a dictionary keyed by byte arrays); per word its idf as f32 and its index vector as HYNZ positions and HYNZ signs stored word after word; per entry its head tokens and its body tokens (each kind one shared token list plus a start offset per entry); `HCTX` and `HLUT`, each words times HYDIM f32 values with a word's row contiguous; `HCEN`, entries times HYDIM f32 values; and the BM25 index: per word a list of (entry, term frequency) pairs as one flat array with a start offset per word, where an entry's document is its head tokens then its body tokens, plus each entry's token count and the average count over live entries.
+`hy_on()` is true when the ATEX_RANK environment variable is "hybrid"; it reads the variable once and keeps the answer.
+`hy_fnv(text)` is the 64-bit FNV-1a hash of the bytes.
+`hy_stem(w, out)` writes the stem of a lowercase word. Rules in order: a word longer than 4 letters ending in "ies" swaps it for "y"; otherwise a word longer than 6 ending in "ions" drops it; otherwise a word longer than 5 ending in "ion" drops it; otherwise a word longer than 5 ending in "ing" drops it; otherwise a word longer than 4 ending in "ed" drops it. Then a result longer than 3 ending in "s" but not "ss" drops the "s". Then a result longer than 4 ending in "e" drops the "e".
+`hy_word(stem, add)` returns the stem's word id. When it is new and add is true it gets the next id, an idf of zero, and its index vector: HYNZ draws from a splitmix64 sequence seeded with hy_fnv of the stem, each draw giving a position (the draw modulo HYDIM) and a sign (minus when the draw's top bit is set, plus otherwise). When it is new and add is false it returns -1.
+`hy_tokens(text, add, out)` appends word ids for the text. Words are runs of ASCII letters and digits, lowercased; anything else separates them. Words shorter than 2 bytes and words for which is_stop is true are skipped; the rest are stemmed with hy_stem and looked up with hy_word, and ids of -1 are skipped.
+`hy_build()` rebuilds the whole hybrid index from ENTRIES and sets HY_BUILT. Every earlier vocabulary, token list, matrix and posting is cleared first. Each entry whose len is above zero is live: its head tokens are hy_tokens of its key (ekey) with add true, appended HYHEADX times over, and its body tokens are hy_tokens of entry_text with add true; other entries get no tokens. Every word's entry count is the number of live entries whose head or body holds it, and its idf is the natural log of one plus the ratio of (live entries minus its entry count plus 0.5) to (its entry count plus 0.5). Then it builds the BM25 postings, token counts and average. HCTX starts all zero; for every live entry's body tokens, each token at each position gets, for every other position at most HYWIN away in the same entry, the neighbor's index vector added into its HCTX row, each nonzero entry being its sign times the neighbor's idf divided by the distance divided by the square root of HYNZ. Each word's HLUT row is 0.7 times its index vector (each nonzero entry its sign divided by the square root of HYNZ) plus 0.3 times its HCTX row scaled to unit length (left out when that row is all zero), then the whole row scaled to unit length. Each entry's HCEN row is the sum, over its body tokens and then its head tokens, of the word's idf times its HLUT row, scaled to unit length (left zero when the sum is all zero).
+`hy_rank(terms)` returns the ranked hits for the query terms. It calls build_grid when GBUILT is false and hy_build when HY_BUILT is false, then calls weigh_term for every term (as rank does, with n being ENTRIES.len plus 1) so snippets keep their term weights. The query word ids are hy_tokens with add false of the w text of every term whose syn is 0, in term order; with none it returns an empty list. The query vector is the sum of idf times HLUT row over those ids (repeats counted), scaled to unit length. Each live entry's score is the dot of the query vector with its HCEN row, plus its BM25 score over the query's distinct word ids (k1 1.2, b 0.75, the stored idf, walking only those words' postings) divided by the highest BM25 score over entries, the second part left out when that highest score is zero. Entries with a score above zero become hits, best first (ties keep the lower id first), at most 400, each with score the f32 score times 10000 rounded to an int and conf 1 when twice its score is at least the best score, else 0. It returns dedupe_hits of that list.

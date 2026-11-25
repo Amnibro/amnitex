@@ -3,6 +3,7 @@ import json;
 import dictionary;
 import crypto.hash;
 import crypto.c25519;
+import math;
 struct Page { fname byte[..64], idx int, used int }
 struct Entry { koff int, klen int, page int, off int, len int, src_bytes int, mt int }
 struct Hit { id int, score int, conf int }
@@ -13,6 +14,7 @@ var ENTRIES Entry[>..];
 var KIDX dictionary<uint, int>;
 var KARENA byte[>..];
 var GBUILT = false;
+var HY_BUILT = false;
 var VOCAB dictionary<uint, int>;
 var VARENA byte[>..];
 var VOFF int[>..];
@@ -262,6 +264,7 @@ fn build_grid() {
 		finalize_lut();
 		if kb_lock(0) { save_tex(); kb_unlock(); }
 	}
+	HY_BUILT = false;
 	GBUILT = true;
 }
 struct QTerm { w byte[..128], wt int, cell int, syn int }
@@ -393,6 +396,7 @@ fn weigh_term(terms QTerm[>..]&, ti int, n int, ids int[>..]&) int {
 	wt
 }
 fn rank(terms QTerm[>..]&) Hit[>..] {
+	if hy_on() { return hy_rank(terms); }
 	if !GBUILT { build_grid(); }
 	var scores = dictionary<int, int> {};
 	var ids int[>..] = [];
@@ -429,6 +433,9 @@ fn rank(terms QTerm[>..]&) Hit[>..] {
 		for j in 0..nre { if hits[j].score * 2 < best { hits[j].conf = 0; } }
 		sort(hits[..nc]) { a, b => a.conf > b.conf || (a.conf == b.conf && (a.score > b.score || (a.score == b.score && a.id < b.id))) };
 	}
+	dedupe_hits(hits)
+}
+fn dedupe_hits(hits Hit[>..]&) Hit[>..] {
 	var out Hit[>..] = [];
 	for h in hits {
 		let hk = ekey(h.id);
@@ -4093,4 +4100,284 @@ fn main() {
 		}
 		line.clear();
 	}
+}
+let HYDIM = 512;
+let HYNZ = 8;
+let HYWIN = 3;
+let HYHEADX = 3;
+var HY_MODE = -1;
+var HY_VOC dictionary<uint, int>;
+var HY_IDF f32[>..];
+var HY_POS int[>..];
+var HY_SGN f32[>..];
+var HY_HEAD int[>..];
+var HY_HOFF int[>..];
+var HY_BODY int[>..];
+var HY_BOFF int[>..];
+var HCTX f32[>..];
+var HLUT f32[>..];
+var HCEN f32[>..];
+var HY_POST int[>..];
+var HY_POFF int[>..];
+var HY_DLEN int[>..];
+var HY_AVG = 0.0;
+fn hy_on() bool {
+	if HY_MODE < 0 {
+		var v byte[>..] = [];
+		HY_MODE = if env("ATEX_RANK", v) && v[..] == "hybrid" { 1 } else { 0 };
+	}
+	HY_MODE == 1
+}
+fn hy_u64(hi int, lo int) uint { ((hi as uint) << (32 as uint)) | (lo as uint) }
+fn hy_fnv(text const byte[:]) uint {
+	var h = hy_u64(0xcbf29ce4, 0x84222325);
+	let p = hy_u64(0x100, 0x1b3);
+	for c in text { h = (h ^ (c as uint)) * p; }
+	h
+}
+fn hy_stem(w const byte[:], out byte[>..]&) {
+	out.clear();
+	var n = w.len;
+	var add_y = false;
+	if n > 4 && ends_with(w, "ies") {
+		n -= 3;
+		add_y = true;
+	} else if n > 6 && ends_with(w, "ions") { n -= 4; }
+	else if n > 5 && ends_with(w, "ion") { n -= 3; }
+	else if n > 5 && ends_with(w, "ing") { n -= 3; }
+	else if n > 4 && ends_with(w, "ed") { n -= 2; }
+	out.append(w[..n]);
+	if add_y { out.push('y'); }
+	if out.len > 3 && out[out.len - 1] == 's' && out[out.len - 2] != 's' { out.pop(); }
+	if out.len > 4 && out[out.len - 1] == 'e' { out.pop(); }
+}
+fn hy_word(stem const byte[:], add bool) int {
+	let h = hy_fnv(stem);
+	let found = get(HY_VOC, h, -1);
+	if found >= 0 { return found; }
+	if !add { return -1; }
+	let id = HY_IDF.len;
+	HY_IDF.push(0.0);
+	let gamma = hy_u64(0x9E3779B9, 0x7F4A7C15);
+	let m1 = hy_u64(0xBF58476D, 0x1CE4E5B9);
+	let m2 = hy_u64(0x94D049BB, 0x133111EB);
+	var s = h;
+	for k in 0..HYNZ {
+		s += gamma;
+		var z = s;
+		z = (z ^ (z >> (30 as uint))) * m1;
+		z = (z ^ (z >> (27 as uint))) * m2;
+		z = z ^ (z >> (31 as uint));
+		HY_POS.push((z % (HYDIM as uint)) as int);
+		HY_SGN.push(if (z >> (63 as uint)) == 1 { -1.0 } else { 1.0 });
+	}
+	insert(HY_VOC, h, id);
+	id
+}
+fn hy_tokens(text const byte[:], add bool, out int[>..]&) {
+	var w byte[>..] = [];
+	var st byte[>..] = [];
+	var i = 0;
+	while i < text.len {
+		if !is_tok_lead(text[i]) {
+			i += 1;
+			continue;
+		}
+		w.clear();
+		while i < text.len && is_tok_lead(text[i]) {
+			w.push(lower(text[i]));
+			i += 1;
+		}
+		if w.len < 2 || is_stop(w[..]) { continue; }
+		hy_stem(w[..], st);
+		let id = hy_word(st[..], add);
+		if id >= 0 { out.push(id); }
+	}
+}
+fn hy_unit(v f32[:]) {
+	var ss = 0.0;
+	for x in v { ss += (x as real) * (x as real); }
+	if ss > 0.0 {
+		let f = (1.0 / sqrt(ss)) as f32;
+		for &x in v { x *= f; }
+	}
+}
+fn hy_add(v f32[:], w int) {
+	let f = HY_IDF[w];
+	let r = w * HYDIM;
+	for k in 0..HYDIM { v[k] += f * HLUT[r + k]; }
+}
+fn hy_build() {
+	clear(HY_VOC);
+	HY_IDF.clear();
+	HY_POS.clear();
+	HY_SGN.clear();
+	HY_HEAD.clear();
+	HY_HOFF.clear();
+	HY_BODY.clear();
+	HY_BOFF.clear();
+	HCTX.clear();
+	HLUT.clear();
+	HCEN.clear();
+	HY_POST.clear();
+	HY_POFF.clear();
+	HY_DLEN.clear();
+	let ne = ENTRIES.len;
+	for id in 0..ne {
+		HY_HOFF.push(HY_HEAD.len);
+		HY_BOFF.push(HY_BODY.len);
+		if ENTRIES[id].len > 0 {
+			var head int[>..] = [];
+			hy_tokens(ekey(id), true, head);
+			for r in 0..HYHEADX { HY_HEAD.append(head[..]); }
+			hy_tokens(entry_text(id), true, HY_BODY);
+		}
+	}
+	HY_HOFF.push(HY_HEAD.len);
+	HY_BOFF.push(HY_BODY.len);
+	let nw = HY_IDF.len;
+	var tf int[>..] = [];
+	tf.resize(nw, 0);
+	var df int[>..] = [];
+	df.resize(nw, 0);
+	var tri int[>..] = [];
+	var touched int[>..] = [];
+	var live = 0;
+	var total = 0;
+	for id in 0..ne {
+		var n = 0;
+		if ENTRIES[id].len > 0 {
+			live += 1;
+			touched.clear();
+			for j in HY_HOFF[id]..HY_HOFF[id + 1] {
+				let w = HY_HEAD[j];
+				if tf[w] == 0 { touched.push(w); }
+				tf[w] += 1;
+			}
+			for j in HY_BOFF[id]..HY_BOFF[id + 1] {
+				let w = HY_BODY[j];
+				if tf[w] == 0 { touched.push(w); }
+				tf[w] += 1;
+			}
+			for w in touched {
+				df[w] += 1;
+				tri.push(w);
+				tri.push(id);
+				tri.push(tf[w]);
+				tf[w] = 0;
+			}
+			n = (HY_HOFF[id + 1] - HY_HOFF[id]) + (HY_BOFF[id + 1] - HY_BOFF[id]);
+			total += n;
+		}
+		HY_DLEN.push(n);
+	}
+	HY_AVG = if live > 0 { (total as real) / (live as real) } else { 0.0 };
+	for w in 0..nw { HY_IDF[w] = log(1.0 + (((live - df[w]) as real) + 0.5) / ((df[w] as real) + 0.5)) as f32; }
+	HY_POFF.resize(nw + 1, 0);
+	for w in 0..nw { HY_POFF[w + 1] = HY_POFF[w] + df[w]; }
+	HY_POST.resize(HY_POFF[nw] * 2, 0);
+	var cur int[>..] = [];
+	cur.append(HY_POFF[..nw]);
+	var t = 0;
+	while t + 2 < tri.len {
+		let w = tri[t];
+		let at = cur[w];
+		HY_POST[at * 2] = tri[t + 1];
+		HY_POST[at * 2 + 1] = tri[t + 2];
+		cur[w] += 1;
+		t += 3;
+	}
+	let rt = sqrt(HYNZ as real);
+	HCTX.resize(nw * HYDIM, 0.0);
+	for id in 0..ne {
+		let a = HY_BOFF[id];
+		let b = HY_BOFF[id + 1];
+		for i in a..b {
+			let row = HY_BODY[i] * HYDIM;
+			for j in max(a, i - HYWIN)..min(b, i + HYWIN + 1) {
+				if j == i { continue; }
+				let u = HY_BODY[j];
+				let sc = ((HY_IDF[u] as real) / (abs(j - i) as real) / rt) as f32;
+				for k in 0..HYNZ {
+					let p = u * HYNZ + k;
+					HCTX[row + HY_POS[p]] += HY_SGN[p] * sc;
+				}
+			}
+		}
+	}
+	HLUT.resize(nw * HYDIM, 0.0);
+	let iv = (0.7 / rt) as f32;
+	for w in 0..nw {
+		let row = w * HYDIM;
+		var ss = 0.0;
+		for k in 0..HYDIM {
+			let x = HCTX[row + k] as real;
+			ss += x * x;
+		}
+		if ss > 0.0 {
+			let f = (0.3 / sqrt(ss)) as f32;
+			for k in 0..HYDIM { HLUT[row + k] = HCTX[row + k] * f; }
+		}
+		for k in 0..HYNZ {
+			let p = w * HYNZ + k;
+			HLUT[row + HY_POS[p]] += HY_SGN[p] * iv;
+		}
+		hy_unit(HLUT[row..row + HYDIM]);
+	}
+	HCEN.resize(ne * HYDIM, 0.0);
+	for id in 0..ne {
+		let row = id * HYDIM;
+		for j in HY_BOFF[id]..HY_BOFF[id + 1] { hy_add(HCEN[row..row + HYDIM], HY_BODY[j]); }
+		for j in HY_HOFF[id]..HY_HOFF[id + 1] { hy_add(HCEN[row..row + HYDIM], HY_HEAD[j]); }
+		hy_unit(HCEN[row..row + HYDIM]);
+	}
+	HY_BUILT = true;
+}
+fn hy_rank(terms QTerm[>..]&) Hit[>..] {
+	if !GBUILT { build_grid(); }
+	if !HY_BUILT { hy_build(); }
+	var ids int[>..] = [];
+	for ti in 0..terms.len { weigh_term(terms, ti, ENTRIES.len + 1, ids); }
+	var q int[>..] = [];
+	for ti in 0..terms.len { if terms[ti].syn == 0 { hy_tokens(terms[ti].w[..], false, q); } }
+	var hits Hit[>..] = [];
+	if q.len == 0 { return hits; }
+	var qv f32[>..] = [];
+	qv.resize(HYDIM, 0.0);
+	for w in q { hy_add(qv[..], w); }
+	hy_unit(qv[..]);
+	let nd = min(HY_DLEN.len, ENTRIES.len);
+	var bm real[>..] = [];
+	bm.resize(HY_DLEN.len, 0.0);
+	sort(q[..]) { a, b => a < b };
+	for i in 0..q.len {
+		if i > 0 && q[i] == q[i - 1] { continue; }
+		let w = q[i];
+		let idf = HY_IDF[w] as real;
+		for p in HY_POFF[w]..HY_POFF[w + 1] {
+			let e = HY_POST[p * 2];
+			let f = HY_POST[p * 2 + 1] as real;
+			bm[e] += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * (HY_DLEN[e] as real) / HY_AVG));
+		}
+	}
+	var top = 0.0;
+	for x in bm { if x > top { top = x; } }
+	var sc f32[>..] = [];
+	sc.resize(nd, 0.0);
+	var order int[>..] = [];
+	for e in 0..nd {
+		if ENTRIES[e].len <= 0 { continue; }
+		let row = e * HYDIM;
+		var dot f32 = 0.0;
+		for k in 0..HYDIM { dot += qv[k] * HCEN[row + k]; }
+		if top > 0.0 { dot += (bm[e] / top) as f32; }
+		sc[e] = dot;
+		if dot > 0.0 { order.push(e); }
+	}
+	sort(order[..]) { a, b => sc[a] > sc[b] || (sc[a] == sc[b] && a < b) };
+	for i in 0..min(order.len, 400) {
+		let e = order[i];
+		hits.push(Hit { id: e, score: ((sc[e] as real) * 10000.0 + 0.5) as int, conf: if sc[e] * 2.0 >= sc[order[0]] { 1 } else { 0 } });
+	}
+	dedupe_hits(hits)
 }
