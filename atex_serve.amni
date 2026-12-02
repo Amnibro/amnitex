@@ -46,18 +46,26 @@ var DEF_K = 3;
 var DEF_MC = 600;
 fn is_stop(w const byte[:]) bool {
 	let n = w.len;
-	if n > 7 { return false; }
+	if n < 2 || n > 7 { return false; }
 	let c0 = w[0];
-	if n == 2 { return w == "to" || w == "in" || w == "is" || w == "of" || w == "or" || w == "on" || w == "at" || w == "by" || w == "as" || w == "it" || w == "be" || w == "do" || w == "an" || w == "my"; }
-	if n == 3 { return w == "the" || w == "and" || w == "for" || w == "are" || w == "how" || w == "can" || w == "use" || w == "any" || w == "has" || w == "get" || w == "set" || w == "put"; }
-	if n == 4 { return (c0 == 't' && (w == "this" || w == "that" || w == "tell")) || (c0 == 'w' && (w == "what" || w == "with" || w == "will")) || w == "from" || w == "some" || w == "have" || w == "make" || w == "show" || w == "give" || w == "help"; }
-	if n == 5 { return w == "using" || w == "would" || w == "could"; }
+	if n == 2 { return w == "to" || w == "in" || w == "is" || w == "of" || w == "or" || w == "on" || w == "at" || w == "by" || w == "as" || w == "it" || w == "be" || w == "do" || w == "an" || w == "my" || w == "up" || w == "so" || w == "if" || w == "no"; }
+	if n == 3 { return w == "the" || w == "and" || w == "for" || w == "are" || w == "how" || w == "can" || w == "use" || w == "any" || w == "has" || w == "get" || w == "set" || w == "put" || w == "who" || w == "why" || w == "did" || w == "its" || w == "our" || w == "far"; }
+	if n == 4 { return (c0 == 't' && (w == "this" || w == "that" || w == "tell" || w == "than" || w == "then")) || (c0 == 'w' && (w == "what" || w == "with" || w == "will" || w == "when" || w == "whom" || w == "were")) || w == "from" || w == "some" || w == "have" || w == "make" || w == "show" || w == "give" || w == "help" || w == "does" || w == "done" || w == "into" || w == "onto" || w == "also" || w == "just" || w == "only" || w == "very" || w == "much" || w == "many" || w == "most" || w == "more" || w == "such" || w == "each" || w == "both" || w == "been" || w == "over" || w == "down" || w == "gets" || w == "used"; }
+	if n == 5 { return w == "using" || w == "would" || w == "could" || w == "which" || w == "where" || w == "whose" || w == "being" || w == "below" || w == "above" || w == "under" || w == "given" || w == "other" || w == "there" || w == "their" || w == "about"; }
 	w == "should" || w == "please"
 }
-fn is_tok_start(c byte) bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+fn is_upper(c byte) bool { c >= 'A' && c <= 'Z' }
+fn is_lower(c byte) bool { c >= 'a' && c <= 'z' }
+fn is_tok_start(c byte) bool { is_lower(c) || is_upper(c) }
 fn is_tok_lead(c byte) bool { is_tok_start(c) || (c >= '0' && c <= '9') }
 fn is_plural(w const byte[:]) bool { w.len > 3 && w[w.len - 1] == 's' && w[w.len - 2] != 's' && is_tok_start(w[w.len - 2]) }
 fn stem_y(w const byte[:]) const byte[:] { if w.len > 4 && ends_with(w, "y") && !is_stop(w) { w[..w.len - 1] } else { w } }
+fn stem_base(w0 const byte[:]) const byte[:] {
+	var w = if w0.len > 4 && ends_with(w0, "ies") { w0[..w0.len - 3] } else if w0.len > 4 && ends_with(w0, "es") && (w0[w0.len - 3] == 'x' || w0[w0.len - 3] == 'z' || w0[w0.len - 3] == 's' || w0[w0.len - 3] == 'h') { w0[..w0.len - 2] } else if is_plural(w0) { w0[..w0.len - 1] } else { w0 };
+	if is_stop(w) { return w; }
+	w = if w.len > 7 && (ends_with(w, "ation") || ends_with(w, "ition")) { w[..w.len - 5] } else if w.len > 7 && (ends_with(w, "able") || ends_with(w, "ible")) { w[..w.len - 4] } else if w.len > 5 && ends_with(w, "ing") { w[..w.len - 3] } else if w.len > 4 && (ends_with(w, "ed") || ends_with(w, "er")) { w[..w.len - 2] } else { w };
+	if w.len > 4 && ends_with(w, "e") && !is_stop(w) { w[..w.len - 1] } else { w }
+}
 fn has_word(h const byte[:], w const byte[:]) bool {
 	var from = 0;
 	while from < h.len {
@@ -65,6 +73,17 @@ fn has_word(h const byte[:], w const byte[:]) bool {
 		if p < 0 { return false; }
 		let at = from + p;
 		if at == 0 || !(is_tok_lead(h[at - 1])) { return true; }
+		from = at + 1;
+	}
+	false
+}
+fn has_word_raw(raw const byte[:], low const byte[:], w const byte[:]) bool {
+	var from = 0;
+	while from < low.len {
+		let p = find(low[from..], w);
+		if p < 0 { return false; }
+		let at = from + p;
+		if at == 0 || !(is_tok_lead(low[at - 1])) || (at < raw.len && is_lower(raw[at - 1]) && is_upper(raw[at])) { return true; }
 		from = at + 1;
 	}
 	false
@@ -124,11 +143,16 @@ fn nonce_add(w const byte[:]) int {
 	insert(VOCAB, h, n);
 	n
 }
-fn post_word(w const byte[:], id int) {
-	if is_plural(w) { post_word(w[..w.len - 1], id); }
+fn post_raw(w const byte[:], id int) {
 	if w.len < 2 || is_stop(w) { return; }
 	let n = nonce_add(w);
 	if LASTID[n] != id { LASTID[n] = id; PAIRS.push(n); PAIRS.push(id); }
+}
+fn post_word(w const byte[:], id int) {
+	if is_plural(w) { post_raw(w[..w.len - 1], id); }
+	post_raw(w, id);
+	let sb = stem_base(w);
+	if sb != w && sb.len >= 3 { post_raw(sb, id); }
 }
 fn postings(n int, out int[>..]&) {
 	if n < 0 { return; }
@@ -155,6 +179,9 @@ fn word_at(n int) const byte[:] {
 	let e = if n + 1 < VOFF.len { VOFF[n + 1] } else { VARENA.len };
 	VARENA[VOFF[n]..e]
 }
+fn is_camel_split(s const byte[:], k int, end int) bool {
+	k > 0 && ((is_lower(s[k - 1]) && is_upper(s[k])) || (is_upper(s[k - 1]) && is_upper(s[k]) && k + 1 < end && is_lower(s[k + 1])))
+}
 fn index_text(s const byte[:], id int) {
 	var i = 0;
 	var w byte[..128] = [];
@@ -164,20 +191,26 @@ fn index_text(s const byte[:], id int) {
 			let a = i;
 			i += 1;
 			while i < s.len && is_tok_cont(s[i]) { i += 1; }
-			if i - a >= 2 {
+			let lim = min(i, a + 128);
+			if lim - a >= 2 {
 				w.clear();
-				var has_sep = false;
-				for k in a..min(i, a + 128) {
+				var has_part = false;
+				for k in a..lim {
 					let lc = lower(s[k]);
-					if lc == '_' || lc == '-' || lc == '.' { has_sep = true; }
+					if lc == '_' || lc == '-' || lc == '.' || (k > a && is_camel_split(s[a..lim], k - a, lim - a)) { has_part = true; }
 					w.push(lc);
 				}
 				post_word(w[..], id);
-				if has_sep {
+				if has_part {
 					sub.clear();
-					for k in 0..w.len {
-						let c = w[k];
-						if c == '_' || c == '-' || c == '.' { post_word(sub[..], id); sub.clear(); } else { sub.push(c); }
+					for k in a..lim {
+						let c = s[k];
+						let lc = lower(c);
+						if lc == '_' || lc == '-' || lc == '.' { post_word(sub[..], id); sub.clear(); }
+						else {
+							if k > a && is_camel_split(s[a..lim], k - a, lim - a) { post_word(sub[..], id); sub.clear(); }
+							sub.push(lc);
+						}
 					}
 					post_word(sub[..], id);
 				}
@@ -207,7 +240,7 @@ fn kb_sig() byte[>..] {
 }
 fn save_tex() {
 	var out byte[>..] = [];
-	out.append("ATEXTEX1");
+	out.append("ATEXTEX2");
 	let nv = VOFF.len;
 	let np = PST.len;
 	let texels = nv + 1 + np;
@@ -234,7 +267,7 @@ fn reset_lut() {
 }
 fn load_tex() bool {
 	var b byte[>..] = [];
-	if !read_file(str(ADIR, "/index.tex"), b) || b.len < 32 || b[..8] != "ATEXTEX1" { return false; }
+	if !read_file(str(ADIR, "/index.tex"), b) || b.len < 32 || b[..8] != "ATEXTEX2" { return false; }
 	let nv = get_u32(b, 16);
 	let np = get_u32(b, 20);
 	if b[24..32] != kb_sig()[..] { return false; }
@@ -315,6 +348,9 @@ fn code_syn(w const byte[:]) const byte[:] {
 	if w == "checksum" || w == "hash" { return "sha"; }
 	if w == "binary" || w == "executable" { return "bin"; }
 	if w == "built" { return "build"; }
+	if w == "level" { return "depth"; }
+	if w == "descend" || w == "traverse" { return "walk"; }
+	if w == "threshold" { return "cap"; }
 	""
 }
 fn add_qterm(terms QTerm[>..]&, w0 const byte[:]) {
@@ -322,8 +358,14 @@ fn add_qterm(terms QTerm[>..]&, w0 const byte[:]) {
 	add_term_raw(terms, w, 0);
 	let s = code_syn(w);
 	if s.len > 0 { add_term_raw(terms, s, 1); }
+	let sb = stem_base(w0);
+	if sb != w && sb.len >= 3 {
+		add_term_raw(terms, sb, 1);
+		let s2 = code_syn(sb);
+		if s2.len > 0 { add_term_raw(terms, s2, 1); }
+	}
 	if w.len > 5 && (ends_with(w, "er") || ends_with(w, "ed")) { add_term_raw(terms, w[..w.len - 2], 1); }
-	if w.len > 6 && ends_with(w, "ing") { add_term_raw(terms, w[..w.len - 3], 1); }
+	if w.len > 5 && ends_with(w, "ing") { add_term_raw(terms, w[..w.len - 3], 1); }
 }
 fn add_term_raw(terms QTerm[>..]&, w const byte[:], syn int) {
 	if w.len < 2 || is_stop(w) { return; }
@@ -346,11 +388,14 @@ fn query_terms(q const byte[:]) QTerm[>..] {
 			let a = i;
 			i += 1;
 			while i < q.len && is_tok_cont(q[i]) { i += 1; }
+			let lim = min(i, a + 128);
 			w.clear();
 			var has_sep = false;
-			for m in a..min(i, a + 128) {
+			var has_camel = false;
+			for m in a..lim {
 				let lc = lower(q[m]);
 				if lc == '_' || lc == '-' || lc == '.' { has_sep = true; }
+				if m > a && is_camel_split(q[a..lim], m - a, lim - a) { has_camel = true; }
 				w.push(lc);
 			}
 			add_qterm(terms, w[..]);
@@ -368,19 +413,31 @@ fn query_terms(q const byte[:]) QTerm[>..] {
 			prev.clear();
 			if !is_stop(w[..]) { prev.append(w[..]); }
 			let tail = if w.len > 0 { w[w.len - 1] } else { ' ' };
-			let whole = has_sep && nonce_find(w[..]) >= 0;
-			if has_sep && !whole && tail != '_' && tail != '-' && tail != '.' && FUZZY_ID.len == 0 { FUZZY_ID.append(q[a..min(i, a + 128)]); }
-			if has_sep && !whole {
+			let whole = (has_sep || has_camel) && nonce_find(w[..]) >= 0;
+			if has_sep && !whole && tail != '_' && tail != '-' && tail != '.' && FUZZY_ID.len == 0 { FUZZY_ID.append(q[a..lim]); }
+			if (has_sep || has_camel) && !whole {
 				sub.clear();
-				for m in 0..w.len {
-					let c = w[m];
-					if c == '_' || c == '-' || c == '.' { add_qterm(terms, sub[..]); sub.clear(); } else { sub.push(c); }
+				for m in a..lim {
+					let lc = lower(q[m]);
+					if lc == '_' || lc == '-' || lc == '.' { add_qterm(terms, sub[..]); sub.clear(); }
+					else {
+						if m > a && is_camel_split(q[a..lim], m - a, lim - a) { add_qterm(terms, sub[..]); sub.clear(); }
+						sub.push(lc);
+					}
 				}
 				add_qterm(terms, sub[..]);
 			}
 		} else { i += 1; }
 	}
 	terms
+}
+fn is_ephemeral_key(k const byte[:]) bool { starts_with(k, "conv::") || starts_with(k, "sess::") }
+fn wants_session(terms QTerm[>..]&) bool {
+	for ti in 0..terms.len {
+		let w = terms[ti].w[..];
+		if w == "session" || w == "turn" || w == "sess" || w == "conv" || w == "transcript" || w == "earlier" { return true; }
+	}
+	false
 }
 fn weigh_term(terms QTerm[>..]&, ti int, n int, ids int[>..]&) int {
 	ids.clear();
@@ -406,21 +463,33 @@ fn rank(terms QTerm[>..]&) Hit[>..] {
 		let wt = weigh_term(terms, ti, n, ids);
 		if wt == 0 { continue; }
 		if terms[ti].syn == 0 { total += wt; }
-		for j in 0..ids.len { if j == 0 || ids[j] != ids[j - 1] { update(scores, ids[j], 0) { it += wt; }; } }
+		for j in 0..ids.len { if j == 0 || ids[j] != ids[j - 1] { if ENTRIES[ids[j]].len > 0 { update(scores, ids[j], 0) { it += wt; }; } } }
 	}
+	let keep_sess = wants_session(terms);
+	var has_doc_conf = false;
 	var hits Hit[>..] = [];
 	var kl byte[>..] = [];
 	each(scores) { id, sc =>
+		let ek = ekey(id);
+		let eph = is_ephemeral_key(ek);
 		var s = sc;
-		lower_into(ekey(id), kl);
+		lower_into(ek, kl);
 		for ti in 0..terms.len { if terms[ti].wt > 0 && has_word(kl[..], stem_y(terms[ti].w[..])) { s += terms[ti].wt; } }
-		if starts_with(ekey(id), "manual::") { s += 2; }
-		hits.push(Hit { id: id, score: s, conf: if sc * 3 >= total { 1 } else { 0 } });
+		if starts_with(ek, "manual::") || starts_with(ek, "claude::") { s += 3; }
+		let c1 = if sc * 3 >= total { 1 } else { 0 };
+		if c1 == 1 && !eph { has_doc_conf = true; }
+		if eph && !keep_sess { s = max(1, s / 4); }
+		hits.push(Hit { id: id, score: s, conf: c1 });
 	};
+	if has_doc_conf && !keep_sess {
+		var clean Hit[>..] = [];
+		for h in hits { if !is_ephemeral_key(ekey(h.id)) { clean.push(h); } }
+		hits = copy(clean);
+	}
 	sort(hits[..]) { a, b => a.conf > b.conf || (a.conf == b.conf && (a.score > b.score || (a.score == b.score && (ENTRIES[a.id].len < ENTRIES[b.id].len || (ENTRIES[a.id].len == ENTRIES[b.id].len && a.id < b.id))))) };
 	var nc = 0;
 	for h in hits { if h.conf == 1 { nc += 1; } }
-	let nre = min(nc, 40);
+	let nre = min(nc, 45);
 	var scr byte[>..] = [];
 	for j in 0..nre {
 		scr.clear();
@@ -468,23 +537,56 @@ fn scan_lines(txt const byte[:], terms QTerm[>..]&, st int[>..]&, sc uint[>..]&,
 	while a < txt.len {
 		var e = a;
 		while e < txt.len && txt[e] != '\n' { e += 1; }
-		lower_into(txt[a..min(e, a + 2048)], lb);
+		let sl = txt[a..min(e, a + 2048)];
+		lower_into(sl, lb);
 		var m uint = 0;
-		for ti in 0..min(terms.len, 64) { if terms[ti].wt > 0 && has_word(lb[..], stem_y(terms[ti].w[..])) { m = m | ((1 as uint) << (ti as uint)); } }
+		for ti in 0..min(terms.len, 64) {
+			if terms[ti].wt > 0 {
+				let sy = stem_y(terms[ti].w[..]);
+				let sb = stem_base(terms[ti].w[..]);
+				if has_word_raw(sl, lb[..], sy) || (sb.len >= 3 && sb != sy && has_word_raw(sl, lb[..], sb)) { m = m | ((1 as uint) << (ti as uint)); }
+			}
+		}
 		st.push(a);
 		sc.push(m);
 		let tl = trim(lb[..]);
-		df.push(starts_with(tl, "fn ") || starts_with(tl, "def ") || starts_with(tl, "class ") || starts_with(tl, "struct ") || starts_with(tl, "function ") || starts_with(tl, "pub fn ") || starts_with(tl, "#") || starts_with(tl, "var ") || starts_with(tl, "const ") || starts_with(tl, "let ") || starts_with(tl, "export "));
+		df.push(starts_with(tl, "fn ") || starts_with(tl, "def ") || starts_with(tl, "async def ") || starts_with(tl, "class ") || starts_with(tl, "struct ") || starts_with(tl, "object ") || starts_with(tl, "interface ") || starts_with(tl, "func ") || starts_with(tl, "function ") || starts_with(tl, "pub fn ") || starts_with(tl, "#") || starts_with(tl, "var ") || starts_with(tl, "const ") || starts_with(tl, "let ") || starts_with(tl, "export "));
 		a = e + 1;
 	}
 	st.push(a);
 }
-fn line_value(terms QTerm[>..]&, sc uint[>..]&, df bool[>..]&, j int) int {
-	var wm = sc[j];
-	if j > 0 { wm = wm | sc[j - 1]; }
-	if j + 1 < sc.len { wm = wm | sc[j + 1]; }
+fn line_value(terms QTerm[>..]&, st int[>..]&, sc uint[>..]&, df bool[>..]&, j int) int {
+	var near = sc[j];
+	for k in max(0, j - 2)..min(sc.len, j + 3) { near = near | sc[k]; }
+	var blk = near;
+	var u = j;
+	while u > max(0, j - 12) {
+		if df[u] { break; }
+		u -= 1;
+		blk = blk | sc[u];
+	}
+	var d = j + 1;
+	while d < min(sc.len, j + 12) {
+		if df[d] { break; }
+		blk = blk | sc[d];
+		d += 1;
+	}
 	let cw = mask_wt(terms, sc[j]);
-	mask_wt(terms, wm) * 4 + cw + (if df[j] { cw * 3 } else { 0 })
+	let raw = mask_wt(terms, blk) * 3 + mask_wt(terms, near) * 3 + cw * 2 + (if df[j] { cw * 3 } else { 0 });
+	let llen = st[j + 1] - st[j];
+	if llen > 280 && !df[j] { raw / 2 } else { raw }
+}
+fn grow_win(st int[>..]&, df bool[>..]&, nl int, center int, budget int) int, int, int {
+	var s = center;
+	var e = center;
+	var used = st[center + 1] - st[center];
+	var grow = true;
+	while grow {
+		grow = false;
+		if e + 1 < nl && used + (st[e + 2] - st[e + 1]) <= budget { e += 1; used += st[e + 1] - st[e]; grow = true; }
+		if s > 0 && used + (st[s] - st[s - 1]) <= budget { s -= 1; used += st[s + 1] - st[s]; grow = true; }
+	}
+	return s, e, used;
 }
 fn snippet(txt const byte[:], terms QTerm[>..]&, mc int, out byte[>..]&) int {
 	var st int[>..] = [];
@@ -497,7 +599,7 @@ fn snippet(txt const byte[:], terms QTerm[>..]&, mc int, out byte[>..]&) int {
 	var b = 0;
 	var bs = -1;
 	for j in 0..nl {
-		let v = line_value(terms, sc, df, j);
+		let v = line_value(terms, st, sc, df, j);
 		if v > bs { bs = v; b = j; }
 	}
 	SN_WIN = bs;
@@ -505,22 +607,38 @@ fn snippet(txt const byte[:], terms QTerm[>..]&, mc int, out byte[>..]&) int {
 	SN_B1 = min(st[b + 1] - 1, txt.len);
 	var s = 0;
 	var e = nl - 1;
+	var b2 = -1;
+	var bs2 = 0;
+	var s2 = -1;
+	var e2 = -1;
 	if txt.len > mc {
-		s = b;
-		e = b;
-		var used = st[b + 1] - st[b];
-		var grow = true;
-		while grow {
-			grow = false;
-			if e + 1 < nl && used + (st[e + 2] - st[e + 1]) <= mc { e += 1; used += st[e + 1] - st[e]; grow = true; }
-			if s > 0 && used + (st[s] - st[s - 1]) <= mc { s -= 1; used += st[s + 1] - st[s]; grow = true; }
+		for j in 0..nl {
+			if sc[j] != 0 && (j + 8 < b || j > b + 8) {
+				let v2 = line_value(terms, st, sc, df, j);
+				if v2 > bs2 { bs2 = v2; b2 = j; }
+			}
+		}
+		if b2 >= 0 && mc >= 320 && bs2 * 5 >= bs * 3 {
+			let w1s, w1e, u1 = grow_win(st, df, nl, b, mc * 3 / 5);
+			s = w1s;
+			e = w1e;
+			if b2 < s || b2 > e {
+				let rem = max(120, mc - min(u1, mc * 3 / 5) - 14);
+				let w2s, w2e, _ = grow_win(st, df, nl, b2, rem);
+				if w2e < s - 1 || w2s > e + 1 { s2 = w2s; e2 = w2e; }
+			}
+		} else {
+			let ws, we, _ = grow_win(st, df, nl, b, mc);
+			s = ws;
+			e = we;
 		}
 	}
 	SN_S = s + 1;
 	SN_E = e + 1;
 	var cand int[>..] = [];
-	for j in 0..nl { if (j < s || j > e) && sc[j] != 0 { cand.push(j); } }
+	for j in 0..nl { if (j < s || j > e) && (s2 < 0 || j < s2 || j > e2) && sc[j] != 0 { cand.push(j); } }
 	sort(cand[..]) { x, y => mask_wt(terms, sc[x]) > mask_wt(terms, sc[y]) || (mask_wt(terms, sc[x]) == mask_wt(terms, sc[y]) && x < y) };
+	if s2 >= 0 { for x in s2..e2 + 1 { if sc[x] != 0 && SN_ALSO.len < 12 { SN_ALSO.push(x + 1); } } }
 	for j in 0..min(cand.len, 8) { SN_ALSO.push(cand[j] + 1); }
 	sort(SN_ALSO[..]) { x, y => x < y };
 	out.append(" L");
@@ -529,11 +647,22 @@ fn snippet(txt const byte[:], terms QTerm[>..]&, mc int, out byte[>..]&) int {
 	format(out, e + 1);
 	out.push('\n');
 	let hl = out.len;
+	let b1_cap = if s2 >= 0 { mc * 3 / 5 } else { mc };
 	let body = txt[st[s]..min(st[e + 1] - 1, txt.len)];
-	if body.len > mc { out.append(body[..mc]); out.append("..."); } else { out.append(body); }
+	if body.len > b1_cap { out.append(body[..utf8_floor(body, b1_cap)]); out.append("..."); } else { out.append(body); }
+	if s2 >= 0 {
+		out.append("\nL");
+		format(out, s2 + 1);
+		out.push('-');
+		format(out, e2 + 1);
+		out.push('\n');
+		let body2 = txt[st[s2]..min(st[e2 + 1] - 1, txt.len)];
+		let b2_cap = max(80, mc - min(body.len, b1_cap));
+		if body2.len > b2_cap { out.append(body2[..utf8_floor(body2, b2_cap)]); out.append("..."); } else { out.append(body2); }
+	}
 	if SN_ALSO.len > 0 {
 		out.append("\nalso:");
-		for x in SN_ALSO { out.append(" L"); format(out, x); }
+		for x in SN_ALSO[..min(SN_ALSO.len, 8)] { out.append(" L"); format(out, x); }
 		if cand.len > 8 { out.append(" (+"); format(out, cand.len - 8); out.append(")"); }
 	}
 	hl
@@ -782,7 +911,8 @@ fn put_kb_entry_mem(full_key const byte[:], text const byte[:], src_b int, write
 		PAGES.push(pg);
 		ensure_page_loaded(p);
 	}
-	if PDATA[p].len < PAGE_BYTES { PDATA[p].resize(PAGE_BYTES, 0); }
+	let need = max(PAGE_BYTES, PAGES[p].used + text.len);
+	if PDATA[p].len < need { PDATA[p].resize(need, 0); }
 	let off = PAGES[p].used;
 	for i in 0..text.len { PDATA[p][off + i] = text[i]; }
 	PAGES[p].used += text.len;
@@ -2003,11 +2133,67 @@ fn proj_slug(cwd const byte[:]) byte[>..] {
 	sl
 }
 fn clip(out byte[>..]&, s const byte[:], n int) {
-	if s.len > n { out.append(s[..n]); out.append(" [...]"); } else { out.append(s); }
+	if s.len > n { out.append(s[..utf8_floor(s, n)]); out.append(" [...]"); } else { out.append(s); }
+}
+fn compact_kb_mem(prune_sess bool) {
+	let old_pages = PAGES.len;
+	var ks byte[>..][>..] = [];
+	var ts byte[>..][>..] = [];
+	var sbs int[>..] = [];
+	var mts int[>..] = [];
+	for i in 0..ENTRIES.len {
+		if ENTRIES[i].len <= 0 { continue; }
+		let k = str(ekey(i));
+		let raw = entry_text(i);
+		let trimmed = if prune_sess && is_ephemeral_key(k[..]) && raw.len > 8000 { excerpt_output(raw, 8000, k[..]) } else { str(raw) };
+		ks.push(copy(k));
+		ts.push(copy(trimmed));
+		sbs.push(if prune_sess && is_ephemeral_key(k[..]) && raw.len > 8000 { trimmed.len } else { ENTRIES[i].src_bytes });
+		mts.push(ENTRIES[i].mt);
+	}
+	PAGES.clear();
+	PDATA.clear();
+	ENTRIES.clear();
+	clear(KIDX);
+	KARENA.clear();
+	GBUILT = false;
+	HY_BUILT = false;
+	for i in 0..ks.len {
+		put_kb_entry_mem(ks[i][..], ts[i][..], sbs[i], false);
+		ENTRIES[kfind(ks[i][..])].mt = mts[i];
+	}
+	for p in 0..PAGES.len { write_page(p); }
+	for p in PAGES.len..old_pages {
+		var fnm byte[..64] = [];
+		format(fnm, "page_");
+		format_int(fnm, p, 10, 6, '0');
+		fnm.append(".kb.page");
+		delete_file(str(ADIR, "/pages/", fnm[..]));
+	}
+	delete_file(str(ADIR, "/index.tex"));
+	flush_index();
+}
+fn run_compact(prune_sess bool) {
+	if !kb_begin() { exit(1); }
+	var before_used = 0;
+	for pg in PAGES { before_used += pg.used; }
+	let before_pages = PAGES.len;
+	let before_ent = ENTRIES.len;
+	compact_kb_mem(prune_sess);
+	var after_used = 0;
+	for pg in PAGES { after_used += pg.used; }
+	kb_unlock();
+	write_stdout(str("[atex compact] entries ", before_ent, " -> ", ENTRIES.len, ", pages ", before_pages, " -> ", PAGES.len, ", used ", fmt(before_used as real / 1000000.0, 2), "MB -> ", fmt(after_used as real / 1000000.0, 2), "MB\n")[..]);
+	flush_stdout();
 }
 fn hook_stop(d json::Doc&, root int) {
 	if kb_begin() {
 		save_turn(d, root);
+		var used = 0;
+		var live = 0;
+		for pg in PAGES { used += pg.used; }
+		for e in ENTRIES { if e.len > 0 { live += e.len; } }
+		if used - live > 8 * PAGE_BYTES && (used - live) * 2 > used { compact_kb_mem(false); }
 		kb_unlock();
 	}
 }
@@ -2045,9 +2231,10 @@ fn save_turn(d json::Doc&, root int) {
 					if bt == "tool_result" {
 						tool_res = true;
 						let c1, okc = json::as_string(ld, json::member(ld, it, "content"));
-						if okc && c1.len > 0 {
+						if okc && c1.len > 0 && tools.len < 3500 {
 							if tools.len > 0 { tools.push('\n'); }
-							tools.append(c1);
+							let ex = if c1.len > 1500 { excerpt_output(c1, 1500, "transcript") } else { str(c1) };
+							tools.append(ex[..]);
 						}
 					}
 					else if bt == "text" { let tx, _ = json::as_string(ld, json::member(ld, it, "text")); if txt.len > 0 { txt.push('\n'); } txt.append(tx); }
@@ -2099,11 +2286,12 @@ fn save_turn(d json::Doc&, root int) {
 	var rec byte[>..] = [];
 	rec.append(head[..]);
 	rec.append("Assistant: ");
-	rec.append(trim(reply[..]));
+	let rt = trim(reply[..]);
+	clip(rec, rt, 4500);
 	rec.push('\n');
 	if tools.len > 0 {
 		rec.append("Tool:\n");
-		rec.append(tools[..]);
+		clip(rec, tools[..], 3500);
 		rec.push('\n');
 	}
 	if files.len > 0 {
@@ -2528,14 +2716,16 @@ fn where_text(q const byte[:], k int, scope const byte[:]) byte[>..] {
 	var sc uint[>..] = [];
 	var df bool[>..] = [];
 	for h in hits {
-		var id = h.id;
+		let orig_id = h.id;
+		var id = orig_id;
 		if is_section(id) {
 			let kk = ekey(id);
 			id = kfind(kk[..rfind(kk, "::")]);
 		}
 		if id < 0 || ENTRIES[id].len == 0 || contains(seen, id) { continue; }
-		insert(seen, id, 1);
 		let key = ekey(id);
+		if scope.len == 0 && is_ephemeral_key(key) { continue; }
+		insert(seen, id, 1);
 		let cp = find(key, "::");
 		let rel = if cp >= 0 { key[cp + 2..] } else { key };
 		if scope.len > 0 && !starts_with(rel, scope) && !starts_with(key, scope) { continue; }
@@ -2556,6 +2746,16 @@ fn where_text(q const byte[:], k int, scope const byte[:]) byte[>..] {
 		df.clear();
 		let txt = entry_text(id);
 		scan_lines(txt, terms, st, sc, df);
+		var sec_a = -1;
+		var sec_b = -1;
+		if orig_id != id && ENTRIES[orig_id].len > 0 {
+			let stxt = entry_text(orig_id);
+			let sp = find(txt, stxt);
+			if sp >= 0 {
+				sec_a = line_of(txt, sp) - 1;
+				sec_b = line_of(txt, sp + stxt.len) - 1;
+			}
+		}
 		var order int[>..] = [];
 		for j in 0..sc.len { if sc[j] != 0 { order.push(j); } }
 		WH_ID.push(id);
@@ -2564,17 +2764,28 @@ fn where_text(q const byte[:], k int, scope const byte[:]) byte[>..] {
 			res.append(" (name only)\n");
 			continue;
 		}
-		sort(order[..]) { x, y => line_value(terms, sc, df, x) > line_value(terms, sc, df, y) || (line_value(terms, sc, df, x) == line_value(terms, sc, df, y) && x < y) };
+		sort(order[..]) { x, y =>
+			let vx = line_value(terms, st, sc, df, x) + (if x >= sec_a && x <= sec_b { 48 } else { 0 });
+			let vy = line_value(terms, st, sc, df, y) + (if y >= sec_a && y <= sec_b { 48 } else { 0 });
+			vx > vy || (vx == vy && x < y)
+		};
 		res.push(' ');
 		format(res, order.len);
 		res.push(':');
-		for j in 0..min(order.len, 3) {
+		var picked int[>..] = [];
+		for j in 0..order.len {
+			if picked.len >= 3 { break; }
+			var near_p = false;
+			for p in picked { if order[j] + 4 >= p && order[j] <= p + 4 { near_p = true; } }
+			if !near_p { picked.push(order[j]); }
+		}
+		for j in 0..picked.len {
 			res.append(" L");
-			format(res, order[j] + 1);
+			format(res, picked[j] + 1);
 		}
 		res.append("\n  ");
 		let best = trim(txt[st[order[0]]..min(st[order[0] + 1], txt.len)]);
-		res.append(best[..min(best.len, 120)]);
+		res.append(best[..utf8_floor(best, min(best.len, 120))]);
 		res.push('\n');
 	}
 	if WH_ID.len == 0 {
@@ -2620,14 +2831,22 @@ fn file_query_text(key const byte[:], txt const byte[:], q const byte[:], mc int
 		res.append(" has no matching lines");
 		return res;
 	}
-	sort(order[..]) { x, y => line_value(terms, sc, df, x) > line_value(terms, sc, df, y) || (line_value(terms, sc, df, x) == line_value(terms, sc, df, y) && x < y) };
+	sort(order[..]) { x, y => line_value(terms, st, sc, df, x) > line_value(terms, st, sc, df, y) || (line_value(terms, st, sc, df, y) == line_value(terms, st, sc, df, x) && x < y) };
 	var keep bool[>..] = [];
 	keep.resize(nl, false);
 	var used = 0;
 	var shown = 0;
 	for j in order {
-		let a = max(j - 1, 0);
-		let b = min(j + 1, nl - 1);
+		if keep[j] { continue; }
+		let a = max(j - (if df[j] { 0 } else { 1 }), 0);
+		var b = min(j + (if df[j] { 8 } else { 2 }), nl - 1);
+		if df[j] {
+			var k = j + 1;
+			while k <= b {
+				if df[k] && k > j + 1 { b = k - 1; break; }
+				k += 1;
+			}
+		}
 		var add = 0;
 		for x in a..b + 1 { if !keep[x] { add += st[x + 1] - st[x]; } }
 		if shown > 0 && mc > 0 && used + add > mc { break; }
@@ -2654,7 +2873,7 @@ fn file_query_text(key const byte[:], txt const byte[:], q const byte[:], mc int
 		format(res, y + 1);
 		res.push('\n');
 		let body = txt[st[x]..min(st[y + 1], txt.len)];
-		if mc > 0 && body.len > mc + 200 { res.append(body[..mc]); res.append("...\n"); } else { res.append(body); }
+		if mc > 0 && body.len > mc + 200 { res.append(body[..utf8_floor(body, mc)]); res.append("...\n"); } else { res.append(body); }
 		if res[res.len - 1] != '\n' { res.push('\n'); }
 		x = y + 1;
 	}
@@ -3869,6 +4088,7 @@ fn main() {
 	var dir byte[>..] = [];
 	var proj byte[>..] = [];
 	var cmd byte[>..] = [];
+	var prune_sess = false;
 	var i = 1;
 	while i < av.len {
 		let a = av[i];
@@ -3877,13 +4097,16 @@ fn main() {
 			flush_stdout();
 			return;
 		} else if a == "--help" || a == "-h" || a == "help" {
-			write_stdout("atex 0.4.8 (gold/helium-native)\nUsage:\n  atex [serve] [--atex-dir <dir>]     Run MCP stdio server\n  atex init [project_dir] [--atex-dir <dir>]  Index project docs & code into KB\n  atex install [--atex-dir <dir>] [--no-compact-window]  Wire Claude Code, Cursor, Windsurf, Gemini, Codex, Grok\n  atex uninstall                      Remove the wiring; knowledge bases stay\n  atex doctor                         Check the wiring\n  atex replay [projects_dir]          Model what each setting would have saved on your own Claude Code sessions\n  atex run \"<task>\" [--cut <tokens>] [--parts <n>] [--check \"<command>\"] [--allow-all] [-- <claude flags>]  Run a task in Claude Code in small parts, cutting context between them; --check runs your test command after every edit\n  atex stats [--atex-dir <dir>]       Print knowledge base statistics\n  atex bench <questions.tsv>          Measure answer recall and output size vs whole-file reads\n  atex update [--check] [--off | --on]  Install the newest signed release (atex serve checks once a day unless --off)\n  atex --selftest                     Run end-to-end TexGrid & byte-page self-test\n");
+			write_stdout("atex 0.4.8 (gold/helium-native)\nUsage:\n  atex [serve] [--atex-dir <dir>]     Run MCP stdio server\n  atex init [project_dir] [--atex-dir <dir>]  Index project docs & code into KB\n  atex compact [--prune-sessions] [--atex-dir <dir>]  Reclaim dead page bytes and optionally cap oversized session logs\n  atex install [--atex-dir <dir>] [--no-compact-window]  Wire Claude Code, Cursor, Windsurf, Gemini, Codex, Grok\n  atex uninstall                      Remove the wiring; knowledge bases stay\n  atex doctor                         Check the wiring\n  atex replay [projects_dir]          Model what each setting would have saved on your own Claude Code sessions\n  atex run \"<task>\" [--cut <tokens>] [--parts <n>] [--check \"<command>\"] [--allow-all] [-- <claude flags>]  Run a task in Claude Code in small parts, cutting context between them; --check runs your test command after every edit\n  atex stats [--atex-dir <dir>]       Print knowledge base statistics\n  atex bench <questions.tsv>          Measure answer recall and output size vs whole-file reads\n  atex update [--check] [--off | --on]  Install the newest signed release (atex serve checks once a day unless --off)\n  atex --selftest                     Run end-to-end TexGrid & byte-page self-test\n");
 			flush_stdout();
 			return;
 		} else if a == "--selftest" || a == "selftest" {
 			exit(run_selftest());
 		} else if a == "--no-compact-window" {
 			NO_WINDOW = true;
+			i += 1;
+		} else if a == "--prune-sessions" {
+			prune_sess = true;
 			i += 1;
 		} else if a == "--atex-dir" && i + 1 < av.len {
 			dir.clear();
@@ -3901,7 +4124,7 @@ fn main() {
 			exit(run_update(av, i + 1));
 		} else if cmd.len == 0 && (a == "release-key" || a == "release-sign") {
 			exit(run_release(av, i));
-		} else if cmd.len == 0 && (a == "serve" || a == "init" || a == "install" || a == "stats" || a == "bench" || a == "hook" || a == "replay" || a == "doctor" || a == "uninstall") {
+		} else if cmd.len == 0 && (a == "serve" || a == "init" || a == "install" || a == "stats" || a == "bench" || a == "hook" || a == "replay" || a == "doctor" || a == "uninstall" || a == "compact") {
 			cmd.append(a);
 			i += 1;
 		} else if (cmd == "init" || cmd == "bench" || cmd == "hook" || cmd == "replay") && proj.len == 0 && a[0] != '-' {
@@ -3931,6 +4154,7 @@ fn main() {
 		write_stderr("[atex serve] ERROR: failed to load or create index.json\n");
 		exit(1);
 	}
+	if cmd == "compact" { run_compact(prune_sess); return; }
 	if cmd == "bench" { run_bench(proj[..]); return; }
 	if cmd == "hook" { run_hook(proj[..]); return; }
 	if cmd == "stats" {
@@ -4012,7 +4236,7 @@ fn main() {
 				let lv, okl = json::as_string(d, json::member(d, args_node, "lines"));
 				let qv, okq = json::as_string(d, json::member(d, args_node, "query"));
 				let mc = if okm { mv } else { 2400 };
-				if !valid_key(key) {
+				if kfind(key) < 0 && !valid_key(key) {
 					send_err(d, id_node, -32602, "tool atex_recall invalid input: invalid key");
 				} else if kfind(key) < 0 || ENTRIES[kfind(key)].len == 0 {
 					send_ok_text(d, id_node, "(not found)", true);

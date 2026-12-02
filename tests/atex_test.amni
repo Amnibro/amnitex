@@ -659,6 +659,32 @@ fn test_versions(repo const byte[:]) {
 	check("the plugin start hook runs in every session", has(slurp(str(repo, "/hooks/hooks.json")[..])[..], "atex hook start") && !has(slurp(str(repo, "/hooks/hooks.json")[..])[..], "clear|compact"));
 	check("no Python is left in the repository",run_command(str("cd ", quote(repo), " && ! git ls-files | grep -q -E '\\.py$|pyproject'")[..]) == 0);
 }
+fn test_compact_and_pollution() {
+	let root = str(T, "/clean");
+	let src = str(root, "/src");
+	let kb = str(root, "/kb");
+	put(str(src, "/hooks.ts")[..], "export function beforeReadFile(path: string) {\n  return MAX_READ_777;\n}\n");
+	mkdirs(str(root, "/home")[..]);
+	at_home(str(root, "/home")[..], str("init ", quote(src[..]), " --atex-dir ", quote(kb[..]))[..]);
+	check("camelCase identifier matches plain words", has(one(kb[..], "atex_search", "{\"query\":\"before read file\"}")[..], "MAX_READ_777"));
+	var huge byte[>..] = [];
+	for i in 0..2500 { huge.append("before read file noisy session dump line\n"); }
+	let tp = str(root, "/sess.jsonl");
+	write_file(tp[..], str("{\"type\":\"user\",\"message\":{\"content\":\"before read file\"}}\n{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"x\"}}]}}\n{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":", js(huge[..]), "}]}}\n{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n")[..]);
+	let hi = str(root, "/hi");
+	write_file(hi[..], str("{\"session_id\":\"noisy1\",\"transcript_path\":", js(tp[..]), ",\"cwd\":\"/proj/x\"}")[..]);
+	run_command(str(quote(BIN[..]), " hook stop --atex-dir ", quote(kb[..]), " < ", quote(hi[..]), " > /dev/null 2>&1")[..]);
+	let sr = one(kb[..], "atex_search", "{\"query\":\"before read file\",\"k\":1}");
+	let wr = where(kb[..], "before read file", "");
+	check("project code outranks session transcript noise in search", has(sr[..], "project::hooks.ts") && !has(sr[..], "sess::noisy1"));
+	check("where excludes session transcripts by default", has(wr[..], "project::hooks.ts") && !has(wr[..], "sess::noisy1"));
+	check("saved turn caps huge tool output", one(kb[..], "atex_recall", "{\"key\":\"sess::noisy1::turn_1\",\"max_chars\":0}").len < 9000);
+	for i in 0..25 { one(kb[..], "atex_remember", str("{\"key\":\"churn\",\"text\":\"iteration payload ", i, " padding text\"}")[..]); }
+	let u_before = page_used(kb[..]);
+	run_command(str(quote(BIN[..]), " compact --prune-sessions --atex-dir ", quote(kb[..]), " > ", quote(str(root, "/co")))[..]);
+	let u_after = page_used(kb[..]);
+	check("compact reclaims overwritten page bytes", u_after < u_before && has(slurp(str(root, "/co")[..])[..], "[atex compact]") && has(one(kb[..], "atex_recall", "{\"key\":\"manual::churn\"}")[..], "iteration payload 24"));
+}
 fn main() {
 	let av = args();
 	if av.len < 3 {
@@ -678,6 +704,7 @@ fn main() {
 	test_replay();
 	test_run();
 	test_check();
+	test_compact_and_pollution();
 	test_versions(av[2]);
 	run_command(str("rm -rf ", quote(T[..]))[..]);
 	write_stdout(str(RUNS - FAILS, " of ", RUNS, " checks passed\n")[..]);
