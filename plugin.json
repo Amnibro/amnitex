@@ -1,6 +1,6 @@
 {
   "name": "amnitex",
   "displayName": "Amnitex: Context and Token Saver",
-  "version": "0.4.8",
+  "version": "0.4.9",
   "description": "Saves context and tokens in Claude Code, Cursor, Codex, Gemini CLI and other AI coding assistants: keeps context bounded, keeps long command output on disk, and remembers your project and every turn for exact, lossless recall. Free, local, MIT-licensed."
 }

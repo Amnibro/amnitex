@@ -1,14 +1,19 @@
 # Changelog
 
-## Unreleased
+## [0.4.9] — 2026-12-03
 
 ### Added
 
+- 5 progressive context gears (`ctx_gear`): incrementally reads live transcript usage and tightens `Bash`, `Read`, `Grep`, `Glob`, `Agent`, `WebFetch`, `WebSearch` and third-party `mcp__*` caps as context climbs (`1400 -> 800 -> 450 -> 280 -> 190` bytes; whole-file `Read` sliced with symbol outline and exact line numbers from Gear 0 while preserving `Edit` state).
+- JIT multi-repo indexing (`jit_repo` / `@<repo>` roots): automatically indexes active git repos on `SessionStart` and high-context reads/searches under `project::<repo>/<path>` without collisions. At Gear 3+, plain `Grep` and exploratory `rg`/`grep` calls are answered directly from TexGrid with code snippets (bypass anytime with `offset=1` or `| cat`).
+- Cross-tool read deduplication and shell slicing: `Read` and compound shell reads (`cd dir && cat`, `head`, `sed -n`) share one content-hashed `atex-seen.tsv` table; unchanged re-reads are denied immediately, unsliced `cat` is rewritten to `sed -n` with a symbol outline, and oversized `Read` limits are clamped.
+- `atex install --lean-startup`: disables cloud-synced cowork skills/plugins (`syncClaudeAiSkills=false`, `syncClaudeAiPlugins=false`, `skillListingMaxDescChars=250`) to trim ~15K startup tokens per call while keeping local skills intact, and tunes the 1M-model default compact window to `290000`.
+- `atex compact [--prune-sessions]` and automatic dead-page compaction, plus opt-in hybrid ranking (`ATEX_RANK=hybrid`).
 - Standing rules. Store them once with `atex_remember` key `rules` (line 1 a one-line digest). Every session then starts with the full text, and the new `UserPromptSubmit` hook, `atex hook prompt`, adds the digest to every prompt, so tone, persona and house-language rules survive long sessions and compaction. `atex install`, `atex doctor`, `atex uninstall` and the plugin's `hooks/hooks.json` know the new hook; without the entry it adds nothing.
 
 ### Fixed
 
-- After `/clear` or compaction a session gets its own saved state back even when it changed folders, and never another session's state from a shared folder.
+- After `/clear` or compaction a session gets its own saved state back (with touched file line counts) even when it changed folders, and never another session's state from a shared folder.
 - Turns are saved per session (`sess::<session>::`), not per folder, so several sessions in one folder no longer overwrite each other's state. A new session gets an index of the folder's recent sessions instead of nothing.
 - A `PreCompact` hook (`atex hook compact`) saves the turn in progress before compaction, and the compaction summary is never saved as a prompt.
 - `/clear` restores the session that ran before it in the same window.

@@ -7,12 +7,12 @@
     "url": "https://github.com/Amnibro/amnitex",
     "source": "github"
   },
-  "version": "0.4.8",
+  "version": "0.4.9",
   "websiteUrl": "https://amni-scient.com/amnitex",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Amnibro/amnitex/releases/download/v0.4.8/amnitex.mcpb",
+      "identifier": "https://github.com/Amnibro/amnitex/releases/download/v0.4.9/amnitex.mcpb",
       "fileSha256": "aca21272ab5fb369d961574ea67dc875ad51a47ad8455b55b6cd9fdb889b2941",
       "transport": {
         "type": "stdio"

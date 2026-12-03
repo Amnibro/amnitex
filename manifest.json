@@ -2,7 +2,7 @@
   "manifest_version": "0.2",
   "name": "amnitex",
   "display_name": "Amnitex: Context and Token Saver",
-  "version": "0.4.8",
+  "version": "0.4.9",
   "description": "Saves context and tokens in Claude Code, Cursor and other AI coding assistants. Free and local.",
   "long_description": "Amnitex (atex) saves context and tokens for AI assistants. It keeps your project docs, code and every conversation turn in a local, lossless store, so the assistant looks up the exact lines it needs instead of reading whole files or asking you to repeat yourself. A native binary for Windows, macOS and Linux. No cloud, no embeddings, MIT-licensed.",
   "author": {"name": "Amniscient, LLC", "url": "https://amni-scient.com"},
