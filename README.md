@@ -1,6 +1,6 @@
 # Amnitex (atex): save context and tokens in Claude Code, Cursor and other AI coding assistants
 
-**Amnitex keeps your AI coding assistant's context small.** It makes Claude Code compact sooner and restores the working state afterward, keeps long command output on disk with a pointer in context, and remembers your project and every conversation turn, so the assistant looks up the exact lines it needs instead of re-reading whole files or asking you to repeat yourself. Replayed over one person's 20 most recent long Claude Code sessions, its settings would have sent 37% fewer input tokens ([how that was measured](#what-it-saves-in-real-sessions); `atex replay` shows your own numbers).
+**Amnitex keeps your AI coding assistant's context small.** Five progressive context gears tighten `Bash`, `Read`, `Grep`, `Glob`, `Agent`, web and `mcp__*` outputs as live context climbs, JIT multi-repo indexing answers high-context searches directly from TexGrid with code snippets, cross-tool deduplication blocks unchanged re-reads across `Read` and shell `cat`/`head`/`sed`, and `--lean-startup` trims cloud-synced skill bloat. Replayed over 20 long Claude Code sessions (`37,242` calls), the full v0.4.9 stack saves **37.5%** of input tokens (**24.5%** with **40.5% fewer compactions** on the default `290K` window, and **50.5%** with `/clear +80K` handoff; [how that was measured](#what-it-saves-in-real-sessions); `atex replay` shows your own numbers).
 
 Free, local and MIT-licensed, with no cloud and no embeddings. Works with **Claude Code**, **Claude Desktop**, **Cursor**, **Windsurf**, **Gemini CLI**, **OpenAI Codex** and **Grok Build** on **Windows, macOS and Linux**. Website: [amni-scient.com/amnitex](https://amni-scient.com/amnitex).
 
@@ -20,7 +20,7 @@ irm https://github.com/Amnibro/amnitex/releases/latest/download/install.ps1 | ie
 
 The installer puts the native `atex` binary in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows) and adds that folder to your PATH. It then runs the self-test, indexes the current folder into `~/.atex`, and wires every AI app it finds. Nothing is compiled on your machine: Linux x64, macOS (Apple Silicon and Intel) and Windows x64 get a prebuilt binary, and Windows on ARM runs the x64 one. Other systems build it with `cc`. The same installers are also served from `https://amni-scient.com/atex-install.sh` and `https://amni-scient.com/atex-install.ps1`.
 
-The installer also adds hooks to Claude Code and sets it to compact at about 250K tokens, or at about 67K tokens on Claude Haiku 5.5. `atex install --no-compact-window` turns the compact windows off, and `atex uninstall` removes the wiring.
+The installer also wires six hooks into Claude Code (`SessionStart`, `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `PreCompact`, `Stop`) and sets tuned compact windows (`290,000` on 1M models, `283,000` otherwise, and `100,000` on Claude Haiku 5.5). Pass `atex install --lean-startup` to disable cloud-synced cowork skill/plugin bloat (`syncClaudeAiSkills=false`, `syncClaudeAiPlugins=false`, `skillListingMaxDescChars=250`, trimming ~15K startup tokens per call while keeping local skills intact). `atex install --no-compact-window` turns the compact windows off, `atex compact [--prune-sessions]` reclaims dead page bytes, and `atex uninstall` removes all wiring.
 
 **Updates.** Once a day, when your AI app starts the atex server, atex checks the latest release in the background. It installs a new one only when the release's `SHA256SUMS` carries a valid signature from the AmniTeX release key built into atex, the downloaded binary matches its checksum, and the new binary passes `atex --selftest` on your machine; otherwise it keeps the version you have. The new version runs from the next start. `atex update` installs it now, `atex update --check` only reports it, and `atex update --off` (or `ATEX_NO_UPDATE=1`) turns the daily check off. The log is in `~/.atex/update/log`.
 
@@ -58,9 +58,10 @@ Under the hood it is written in [Gold](https://github.com/Amnibro/gold) and comp
 Every AI coding assistant either forgets your project at session boundaries or re-reads the entire growing conversation history on every turn ($O(N^2)$ cumulative token burn), eventually triggering lossy summary compaction that drops exact ports, hashes, and rules.
 
 `atex` targets both problems with a single native Helium binary (`atex_serve.gold` $\rightarrow$ `atex`):
-1. **Lossless Byte-Page Store + 2D Spatial `TexGrid`:** Stores project docs, code symbols, and user-taught facts (`manual::*`) in 1 MiB byte-pages (`ATEXKB01`) indexed by a 64-bit FNV-1a 2D spatial texture grid (`TexGrid`). Subword and snake_case tokens are indexed automatically.
-2. **Conversation turn store (`conv::*`):** Saves every completed turn into `.atex` (`conv::<id>::turn_<N>` and `conv::latest_state`). Prior turns can be pulled back by keyword through the nonce LUT, without loss.
-3. **Bounded context in Claude Code:** Compacts sooner, restores state afterward, keeps long Bash output on disk with a pointer in context, and asks the assistant to send its tool calls in fewer replies.
+1. **5 Progressive Context Gears (`ctx_gear`):** Reads live transcript usage incrementally and tightens output budgets across Gears 0–4 (`1400 -> 800 -> 450 -> 280 -> 190` bytes) for `Bash`, `Read`, `Grep`, `Glob`, `Agent`, `WebFetch`, `WebSearch` and third-party `mcp__*` tools, saving every full output to disk with a pointer.
+2. **JIT Multi-Repo `TexGrid` Index + Lossless Byte-Pages:** Automatically indexes active git repositories on `SessionStart` and high-context reads/searches under `project::<repo>/<path>` in 1 MiB `ATEXKB01` byte-pages indexed by a 64-bit FNV-1a 2D spatial texture grid (`TexGrid`). At Gear 3+, plain `Grep` and exploratory `rg`/`grep` calls are answered directly from the index with definition snippets (bypass anytime with `offset=1` or `| cat`).
+3. **Cross-Tool Read Slicing & Deduplication:** Whole-file `Read` calls are sliced from Gear 0 with a symbol outline and exact line numbers while keeping `Edit` state valid. `Read` and compound shell reads (`cd dir && cat`, `head`, `sed -n`) share one content-hashed `atex-seen.tsv` table so unchanged re-reads are denied immediately, unsliced `cat` is rewritten to `sed -n` + outline, and edits invalidate the hash automatically.
+4. **Per-Session Turn Store (`sess::*`) & Lean Startup:** Saves every completed turn word for word, restores `latest_state` (with touched file line counts) and standing rules (`manual::rules`) across `/clear` and compaction, and optionally trims ~15K startup tokens/call via `atex install --lean-startup`.
 
 ## Numbers
 
@@ -68,18 +69,21 @@ Every AI coding assistant either forgets your project at session boundaries or r
 
 `atex replay` reads the usage Claude Code logged for each request in your own sessions, shows what fills your context, and models what each setting would have sent, with prompt-cache prices included. It makes no model calls, so it costs nothing to run. It also prints `one_call_replies`: of the requests that follow tool calls, the share that follow just one. `one_call_input` is the same share counted in input tokens. Grouped tool calls bring both down.
 
-On one person's 20 most recent long sessions (66,241 requests, 18.5B input tokens):
+On 20 long Claude Code sessions (`37,242` requests, `6,606M` logged input tokens):
 
-| Setting | Input saved | Cost saved |
-|---|---:|---:|
-| **Compact at 250K tokens** | 36.6% | 21.2% |
-| **That, plus long Bash output kept on disk** | 36.8% | 22.2% |
+| Policy | Input saved | Cost saved (1.25×) | Cost saved (2×) | Compactions |
+|---|---:|---:|---:|---:|
+| `cap Bash 2K` (old baseline) | 0.3% | 0.3% | 0.3% | 444 |
+| `atex gears v2` (hooks alone) | 9.3% | 11.4% | 12.3% | 444 |
+| `atex gears v2 + lean startup` | 17.3% | 17.5% | 17.6% | 444 |
+| **`atex full` (gears + JIT index + lean)** | **37.5%** | **34.3%** | **32.9%** | 444 |
+| **`atex full + 290K window` (default)** | **24.5%** | **23.3%** | **24.2%** | **264 (−40.5%)** |
+| **`atex full + /clear +80K` (state handoff)** | **50.5%** | **44.3%** | **41.6%** | 725 |
+| `550K window` (why giant windows hurt) | −74.2% | −52.1% | −42.1% | 107 |
 
-`atex install` turns on both.
-
-- **This is a model, not a live run.** Run `atex replay` to see your own numbers. It does not count any rework from compacting sooner, and it assumes 30% of hidden Bash output gets read back.
-- **Cost** counts input only and uses Claude Opus 5.5 ratios: cache reads at 0.05×, 1-hour cache writes at 2× (what these sessions used), and an 8K-token summary at 5× per compaction. Subscription limits are not published, so your limit may move differently.
-- **Compacting sooner keeps context bounded**, so each request stops growing with session length. Claude Code compacts about 33K tokens before its window, so `atex install` sets the window to 283,000.
+- **This is a model, not a live run.** Run `atex replay` to see your own numbers. Heldout lookup accuracy (`atex bench bench/lookup_heldout.tsv`) is measured live: `10/10` exact hits in `8,579` chars vs. `374,623` chars for whole-file reads (`97.7%` smaller), and `201/201` unit and hook checks pass.
+- **Cost** counts input only and uses Anthropic prompt-cache ratios: cache reads at `0.05×`, cache writes at `1.25×` (5m) or `2×` (1h), and an `8K`-token compaction summary at `5×` per compaction. Subscription limits are not published, so your limit may move differently.
+- **Why `290K` beats `550K`:** Letting dead turns accumulate to `500K+` across 24-call chains inflates cache reads (`−74.2%` input). Tuning the 1M-model default window to `290,000` (`~257K` trigger) cuts compactions `444 -> 264` (`−40.5%`) while still saving `24.5%` input and `24.2%` cost automatically.
 
 ### Fewer replies
 
