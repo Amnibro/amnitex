@@ -1057,17 +1057,21 @@ fn index_file(rel const byte[:], full const byte[:]) int {
 	} else { mark_seen(kfind(key[..])); }
 	n
 }
+var SW_FILES = 0;
 fn walk_index(dir const byte[:], rel const byte[:], depth int) int {
+	if SW_FILES >= 2500 { return 0; }
 	var names byte[>..] = [];
 	if !list_dir(dir, names) { return 0; }
 	var count = 0;
 	for nm in split(names[..], '\n') {
-		if nm.len == 0 || nm[0] == '.' || nm == "node_modules" || nm == "dist" || nm == "build" || nm == "target" || nm == "venv" || nm == "__pycache__" || nm == "vendor" { continue; }
+		if SW_FILES >= 2500 { break; }
+		if nm.len == 0 || nm[0] == '.' || nm == "node_modules" || nm == "dist" || nm == "build" || nm == "target" || nm == "venv" || nm == "__pycache__" || nm == "vendor" || nm == "archive" || nm == "Archive" || nm == "old" || nm == "out" || nm == "logs" { continue; }
 		let full = if dir == "." { str(nm) } else { str(dir, "/", nm) };
 		let r = if rel.len == 0 { str(nm) } else { str(rel, "/", nm) };
 		if is_dir(full) {
 			if depth < 5 { count += walk_index(full[..], r[..], depth + 1); }
 		} else if is_indexable_file(nm) {
+			SW_FILES += 1;
 			if !(ends_with(nm, ".amni") && file_exists(str(full[..full.len - 5], ".gold"))) { count += index_file(r[..], full[..]); }
 		}
 	}
@@ -1097,16 +1101,59 @@ fn add_root(path const byte[:]) {
 	let full = abs_path(path);
 	var hm byte[>..] = [];
 	if full.len <= 1 || (env("HOME", hm) && hm[..] == full[..]) { return; }
-	for r in ROOTS { if r[..] == full[..] { return; } }
+	let tag = str("@", full);
+	for r in ROOTS { if r[..] == full[..] || r[..] == tag[..] { return; } }
 	ROOTS.push(copy(full));
+}
+fn find_git_root(p0 const byte[:]) byte[>..] {
+	if p0.len == 0 { return str(""); }
+	var cur = abs_path(p0);
+	if !is_dir(cur[..]) {
+		let sl = rfind(cur[..], "/");
+		if sl > 0 { cur = str(cur[..sl]); } else { return str(""); }
+	}
+	var hm byte[>..] = [];
+	env("HOME", hm);
+	let allow_tmp = env_int("ATEX_JIT_TMP", 0) != 0;
+	var steps = 0;
+	while cur.len > 1 && steps < 12 {
+		if cur[..] == hm[..] || (!allow_tmp && starts_with(cur[..], "/tmp")) { return str(""); }
+		let g = str(cur, "/.git");
+		if is_dir(g[..]) || file_exists(g[..]) { return cur; }
+		let sl = rfind(cur[..], "/");
+		if sl <= 0 { break; }
+		cur = str(cur[..sl]);
+		steps += 1;
+	}
+	str("")
+}
+fn jit_repo(p0 const byte[:], kb_dir const byte[:]) bool {
+	if env_int("ATEX_NO_JIT", 0) != 0 { return false; }
+	let gr = find_git_root(p0);
+	if gr.len == 0 { return false; }
+	if ADIR.len == 0 {
+		ensure_kb_dirs(kb_dir);
+		if !load_kb(kb_dir) { return false; }
+	}
+	let tag = str("@", gr);
+	for r in ROOTS { if r[..] == gr[..] || r[..] == tag[..] { kb_sweep(); return true; } }
+	if ROOTS.len >= 25 || !kb_begin() { return false; }
+	ROOTS.push(copy(tag));
+	apply_roots(max(PAGES.len - 1, 0));
+	kb_unlock();
+	true
 }
 fn walk_roots() int {
 	SW_SEEN.clear();
 	SW_MISSING = false;
+	SW_FILES = 0;
 	var count = 0;
 	for i in 0..ROOTS.len {
 		let r = str(ROOTS[i]);
-		if is_dir(r[..]) { count += walk_index(r[..], "", 1); } else { SW_MISSING = true; }
+		let tagged = r.len > 0 && r[0] == '@';
+		let dir const byte[:] = if tagged { r[1..] } else { r[..] };
+		let pref const byte[:] = if tagged { base_name(dir) } else { "" };
+		if is_dir(dir) { count += walk_index(dir, pref, 1); } else { SW_MISSING = true; }
 	}
 	count
 }
@@ -1241,10 +1288,11 @@ fn json_str(s const byte[:]) byte[>..] {
 	b
 }
 var NO_WINDOW = false;
+var LEAN_STARTUP = false;
 fn window_key() const byte[:] { "CLAUDE_CODE_AUTO_COMPACT_WINDOW" }
 fn window_val() const byte[:] { "283000" }
-fn window_1m() const byte[:] { "550000" }
-fn is_atex_win(v const byte[:]) bool { v == window_val() || v == window_1m() || v == "850000" || v == "233000" }
+fn window_1m() const byte[:] { "290000" }
+fn is_atex_win(v const byte[:]) bool { v == window_val() || v == window_1m() || v == "320000" || v == "550000" || v == "850000" || v == "233000" }
 fn model_win(d json::Doc&, root int) const byte[:] {
 	let m, ok = json::as_string(d, json::member(d, root, "model"));
 	if ok && (find(m, "1m") >= 0 || find(m, "1M") >= 0) { window_1m() } else { window_val() }
@@ -1484,11 +1532,15 @@ fn hooks_update(path const byte[:], rows const byte[>..][:], win0 int, seed cons
 	let own = node_text(d, json::member(d, json::member(d, root, "env"), window_key()));
 	let win = if win0 == 2 && own.len > 0 && !is_atex_win(own[..]) { 1 } else { win0 };
 	let hk = win == 2 && !haiku_own(d, json::member(d, root, "modelSettings"));
+	let unins = win == 0 && rows.len == 0;
 	var o = str("{");
 	var saw_h = false;
 	var saw_e = false;
 	var saw_w = false;
 	var saw_m = false;
+	var saw_ss = false;
+	var saw_sp = false;
+	var saw_sd = false;
 	var c = d.nodes[root].first;
 	while c >= 0 {
 		let nm = json::name_of(d, c);
@@ -1508,15 +1560,24 @@ fn hooks_update(path const byte[:], rows const byte[>..][:], win0 int, seed cons
 			if win == 2 && is_atex_win(unq(val[..])) { val = str(wv); }
 		} else {
 			saw_m = saw_m || nm == "modelSettings";
+			saw_ss = saw_ss || nm == "syncClaudeAiSkills";
+			saw_sp = saw_sp || nm == "syncClaudeAiPlugins";
+			saw_sd = saw_sd || nm == "skillListingMaxDescChars";
 			je_emit(d, c, val, -1);
 		}
-		if !(((nm == "hooks" || nm == "env" || nm == "modelSettings") && val == "{}") || (nm == "autoCompactWindow" && win == 0 && is_atex_win(unq(val[..])))) { js_add(o, str(json_str(nm), ":", val)[..]); }
+		let drop_lean = unins && ((nm == "syncClaudeAiSkills" && val == "false") || (nm == "syncClaudeAiPlugins" && val == "false") || (nm == "skillListingMaxDescChars" && val == "250"));
+		if !(((nm == "hooks" || nm == "env" || nm == "modelSettings") && val == "{}") || (nm == "autoCompactWindow" && win == 0 && is_atex_win(unq(val[..]))) || drop_lean) { js_add(o, str(json_str(nm), ":", val)[..]); }
 		c = d.nodes[c].next;
 	}
 	if !saw_h && rows.len > 0 { js_add(o, str("\"hooks\":", hooks_merged(d, -1, rows))[..]); }
 	if !saw_e && win == 1 { js_add(o, str("\"env\":", obj_set(d, -1, window_key(), "", json_str(wv)[..], true))[..]); }
 	if !saw_w && win == 2 { js_add(o, str("\"autoCompactWindow\":", wv)[..]); }
 	if !saw_m && hk { js_add(o, str("\"modelSettings\":", obj_set(d, -1, haiku_key(), "autoCompactWindow", haiku_val(), true))[..]); }
+	if LEAN_STARTUP && rows.len > 0 {
+		if !saw_ss { js_add(o, "\"syncClaudeAiSkills\":false"); }
+		if !saw_sp { js_add(o, "\"syncClaudeAiPlugins\":false"); }
+		if !saw_sd { js_add(o, "\"skillListingMaxDescChars\":250"); }
+	}
 	o.push('}');
 	save_json(path, exists, raw[..], d, root, o[..])
 }
@@ -1528,7 +1589,7 @@ fn claude_rows(bin_path const byte[:], kb_dir const byte[:]) byte[>..][>..] {
 	hook_quote(kq, kb_dir);
 	for ev in ["Stop", "SessionStart", "PreToolUse", "PostToolUse", "UserPromptSubmit", "PreCompact"] {
 		let kind = if ev == "Stop" { "stop" } else if ev == "SessionStart" { "start" } else if ev == "PreToolUse" { "pre" } else if ev == "UserPromptSubmit" { "prompt" } else if ev == "PreCompact" { "compact" } else { "tool" };
-		let ma = if ev == "PreToolUse" { "\"matcher\":\"Read|Bash|Grep\"," } else if ev == "PostToolUse" { "\"matcher\":\"Bash|Read|Grep|WebFetch|WebSearch|mcp__.*\"," } else { "" };
+		let ma = if ev == "PreToolUse" { "\"matcher\":\"Read|Bash|Grep\"," } else if ev == "PostToolUse" { "\"matcher\":\"Bash|Read|Grep|Glob|Agent|WebFetch|WebSearch|mcp__.*\"," } else { "" };
 		rows.push(str(ev));
 		rows.push(str("{", ma, "\"hooks\":[{\"type\":\"command\",\"command\":", json_str(str(q, " hook ", kind, " --atex-dir ", kq)[..]), "}]}"));
 	}
@@ -1683,6 +1744,9 @@ fn run_doctor() {
 		doctor_row(find(raw[..], " hook compact") >= 0, "hook that saves the turn in progress before compaction", fails);
 		let wt = windows_text(d, root, "ok ");
 		write_stdout(if wt.len > 0 { wt } else { str("off compaction setting; Claude Code uses its default\n") });
+		let ss, okss = json::as_bool(d, json::member(d, root, "syncClaudeAiSkills"));
+		if okss && !ss { write_stdout("ok lean startup active (syncClaudeAiSkills=false, syncClaudeAiPlugins=false)\n"); }
+		else if is_dir(str(hm, "/.claude/skills/synced")) || is_dir(str(hm, "/.claude/plugins/synced")) { write_stdout("note synced claude.ai skills/plugins add ~15K startup tokens per call; run atex install --lean-startup to trim\n"); }
 		var sv byte[>..] = [];
 		if env(window_key(), sv) && sv.len > 0 && json::member(d, json::member(d, root, "env"), window_key()) < 0 { write_stdout(str("note this shell has ", window_key(), "=", sv, "; Claude Code started from it uses that window for every model\n")[..]); }
 		var cj byte[>..] = [];
@@ -1783,20 +1847,23 @@ fn excerpt_output(s const byte[:], budget int, path const byte[:]) byte[>..] {
 	}
 	var o = str(s[..hd]);
 	if o.len > 0 && o[o.len - 1] != '\n' { o.push('\n'); }
-	o.append(str("[atex: showing ", count_lines(s[..hd]) + kept + count_lines(s[tl..]), " of ", count_lines(s), " lines. Full output: ", path, " Search it with rg or print a range with sed -n.]\n")[..]);
+	let shown_ln = count_lines(s[..hd]) + kept + count_lines(s[tl..]);
+	let tot_ln = count_lines(s);
+	o.append((if budget < 1000 { str("[atex ", shown_ln, "/", tot_ln, "L Full output: ", path, "]\n") } else { str("[atex: showing ", shown_ln, " of ", tot_ln, " lines. Full output: ", path, " Search it with rg or print a range with sed -n.]\n") })[..]);
 	o.append(mid[..]);
 	o.append(s[tl..]);
 	o
 }
 var LIVE_SOLO = 0;
 var SEEN_END = 0;
-fn ctx_gear(ctx int) int { if ctx >= 350000 { 4 } else if ctx >= 235000 { 3 } else if ctx >= 155000 { 2 } else if ctx >= 95000 { 1 } else { 0 } }
-fn gear_cap(g int) int { if g >= 4 { 300 } else if g == 3 { 450 } else if g == 2 { 800 } else if g == 1 { 1400 } else { 4200 } }
-fn read_cap(g int) int { if g >= 4 { 900 } else if g == 3 { 1500 } else if g == 2 { 2800 } else { 5500 } }
-fn read_lines_cap(g int) int { if g >= 4 { 20 } else if g == 3 { 30 } else if g == 2 { 50 } else { 85 } }
-fn outline_cap(g int) int { if g >= 4 { 350 } else if g == 3 { 500 } else if g == 2 { 800 } else { 1200 } }
-fn dup_min(g int) int { if g >= 4 { 150 } else if g == 3 { 250 } else if g == 2 { 500 } else if g == 1 { 1200 } else { 4000 } }
-fn grep_lim(g int) int { if g >= 4 { 10 } else if g == 3 { 15 } else if g == 2 { 25 } else { 45 } }
+fn ctx_gear(ctx int) int { if ctx >= 275000 { 4 } else if ctx >= 195000 { 3 } else if ctx >= 135000 { 2 } else if ctx >= 85000 { 1 } else { 0 } }
+fn gear_cap(g int) int { if g >= 4 { 190 } else if g == 3 { 280 } else if g == 2 { 450 } else if g == 1 { 800 } else { 1400 } }
+fn read_cap(g int) int { if g >= 4 { 400 } else if g == 3 { 700 } else if g == 2 { 1100 } else if g == 1 { 2000 } else { 3800 } }
+fn read_lines_cap(g int) int { if g >= 4 { 8 } else if g == 3 { 12 } else if g == 2 { 20 } else if g == 1 { 35 } else { 55 } }
+fn read_slice_lim(g int) int { if g >= 4 { 25 } else if g == 3 { 40 } else if g == 2 { 70 } else { 120 } }
+fn outline_cap(g int) int { if g >= 4 { 280 } else if g == 3 { 400 } else if g == 2 { 550 } else if g == 1 { 850 } else { 1100 } }
+fn dup_min(g int) int { if g >= 4 { 90 } else if g == 3 { 170 } else if g == 2 { 350 } else if g == 1 { 700 } else { 1500 } }
+fn grep_lim(g int) int { if g >= 4 { 7 } else if g == 3 { 10 } else if g == 2 { 15 } else { 30 } }
 fn sess_state_dir(d json::Doc&, root int, kb_dir const byte[:]) byte[>..] {
 	let tp, okt = json::as_string(d, json::member(d, root, "transcript_path"));
 	let sid = conv_key(d, root);
@@ -1822,30 +1889,33 @@ fn live_ctx(d json::Doc&, root int, kb_dir const byte[:]) int {
 	var solo = 0;
 	var lid byte[>..] = [];
 	var ctu = 0;
+	var cool = 0;
 	if read_file(cf[..], prev) {
 		let ln = trim(prev[..]);
 		let v0, ok0 = parse_int(field(ln, 0));
 		let v1, ok1 = parse_int(field(ln, 1));
 		let v2, ok2 = parse_int(field(ln, 2));
 		let v4, ok4 = parse_int(field(ln, 4));
+		let v5, ok5 = parse_int(field(ln, 5));
 		if ok0 { off = v0; }
 		if ok1 { ctx = v1; }
 		if ok2 { solo = v2; }
 		lid = str(field(ln, 3));
 		if ok4 { ctu = v4; }
+		if ok5 { cool = v5; }
 	}
 	if off > 0 {
 		var pr byte[>..] = [];
-		if !read_file_range(tp, off - 1, 1, pr) || pr.len == 0 { off = 0; ctx = 0; solo = 0; ctu = 0; lid.clear(); delete_file(sf[..]); }
+		if !read_file_range(tp, off - 1, 1, pr) || pr.len == 0 { off = 0; ctx = 0; solo = 0; ctu = 0; cool = 0; lid.clear(); delete_file(sf[..]); }
 	}
 	var tail byte[>..] = [];
-	if !read_file_range(tp, off, 50000000, tail) { LIVE_SOLO = if ctu > 1 { 0 } else if ctu == 1 { solo + 1 } else { solo }; return ctx; }
+	if !read_file_range(tp, off, 50000000, tail) { LIVE_SOLO = if cool > 0 { 0 } else if ctu > 1 { 0 } else if ctu == 1 { solo + 1 } else { solo }; return ctx; }
 	var end = tail.len;
 	while end > 0 && tail[end - 1] != '\n' { end -= 1; }
 	if end > 0 {
 		var ld = json::Doc {};
 		for ln in split(tail[..end], '\n') {
-			if find(ln, "\"isCompactSummary\":true") >= 0 || find(ln, "\"isCompactSummary\": true") >= 0 { delete_file(sf[..]); solo = 0; ctu = 0; }
+			if find(ln, "\"isCompactSummary\":true") >= 0 || find(ln, "\"isCompactSummary\": true") >= 0 { delete_file(sf[..]); solo = 0; ctu = 0; cool = 0; }
 			if (find(ln, "\"type\":\"assistant\"") < 0 && find(ln, "\"type\": \"assistant\"") < 0) || (find(ln, "\"usage\"") < 0 && find(ln, "\"tool_use\"") < 0) { continue; }
 			let r, _ = json::parse(ln, ld);
 			if r < 0 { continue; }
@@ -1857,7 +1927,7 @@ fn live_ctx(d json::Doc&, root int, kb_dir const byte[:]) int {
 			let u = json::member(ld, msg, "usage");
 			let tot = rp_num(ld, u, "input_tokens") + rp_num(ld, u, "cache_read_input_tokens") + rp_num(ld, u, "cache_creation_input_tokens");
 			if tot > 0 {
-				if rp_is_drop(ctx, tot) { delete_file(sf[..]); solo = 0; ctu = 0; }
+				if rp_is_drop(ctx, tot) { delete_file(sf[..]); solo = 0; ctu = 0; cool = 0; }
 				ctx = tot;
 			}
 			let ct = json::member(ld, msg, "content");
@@ -1867,15 +1937,18 @@ fn live_ctx(d json::Doc&, root int, kb_dir const byte[:]) int {
 				if bt == "tool_use" { ntu += 1; }
 			}
 			if mid.len > 0 && mid != lid[..] {
-				if lid.len > 0 { solo = if ctu == 1 { solo + 1 } else if ctu > 1 { 0 } else { solo }; }
+				if lid.len > 0 {
+					solo = if ctu == 1 { solo + 1 } else if ctu > 1 { 0 } else { solo };
+					if cool > 0 { cool -= 1; }
+				}
 				lid = str(mid);
 				ctu = ntu;
 			} else if mid.len > 0 { ctu += ntu; }
 		}
 		ensure_sdir(sdir[..], kb_dir);
-		write_file(cf[..], str(off + end, "\t", ctx, "\t", solo, "\t", lid, "\t", ctu, "\n")[..]);
+		write_file(cf[..], str(off + end, "\t", ctx, "\t", solo, "\t", lid, "\t", ctu, "\t", cool, "\n")[..]);
 	}
-	LIVE_SOLO = if ctu > 1 { 0 } else if ctu == 1 { solo + 1 } else { solo };
+	LIVE_SOLO = if cool > 0 { 0 } else if ctu > 1 { 0 } else if ctu == 1 { solo + 1 } else { solo };
 	ctx
 }
 fn clear_solo(sdir const byte[:], kb_dir const byte[:]) {
@@ -1885,7 +1958,7 @@ fn clear_solo(sdir const byte[:], kb_dir const byte[:]) {
 	if !read_file(cf[..], prev) { return; }
 	let ln = trim(prev[..]);
 	ensure_sdir(sdir, kb_dir);
-	write_file(cf[..], str(field(ln, 0), "\t", field(ln, 1), "\t0\t", field(ln, 3), "\t0\n")[..]);
+	write_file(cf[..], str(field(ln, 0), "\t", field(ln, 1), "\t0\t", field(ln, 3), "\t0\t8\n")[..]);
 }
 fn is_binary_path(p const byte[:]) bool {
 	var lp byte[>..] = [];
@@ -1979,6 +2052,72 @@ fn pre_deny(why const byte[:]) {
 	write_stdout(str("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":", json_str(why), "}}\n")[..]);
 	flush_stdout();
 }
+fn pre_update(d json::Doc&, tin int, key const byte[:], raw_val const byte[:], note const byte[:]) {
+	var uo = str("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\"");
+	if note.len > 0 { uo.append(str(",\"additionalContext\":", json_str(note))[..]); }
+	if key.len > 0 && json::kind(d, tin) == json::K_OBJ {
+		uo.append(",\"updatedInput\":{");
+		var any = false;
+		var c = d.nodes[tin].first;
+		while c >= 0 {
+			let nm = json::name_of(d, c);
+			if nm != key {
+				if any { uo.push(','); }
+				any = true;
+				uo.append(json_str(nm)[..]);
+				uo.push(':');
+				je_emit(d, c, uo, -1);
+			}
+			c = d.nodes[c].next;
+		}
+		if any { uo.push(','); }
+		uo.append(str(json_str(key), ":", raw_val, "}")[..]);
+	}
+	uo.append("}}\n");
+	write_stdout(uo[..]);
+	flush_stdout();
+}
+fn is_plain_query(q const byte[:]) bool {
+	if q.len < 3 || q.len > 80 { return false; }
+	var has_alpha = false;
+	for c in q {
+		let al = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+		has_alpha = has_alpha || al;
+		if !(al || (c >= '0' && c <= '9') || c == '_' || c == ' ' || c == '-' || c == '.' || c == ':' || c == '/') { return false; }
+	}
+	has_alpha && find(q, "..") < 0
+}
+fn repo_scope(p0 const byte[:]) byte[>..] {
+	if p0.len == 0 { return str(""); }
+	let full = abs_path(p0);
+	for r in ROOTS {
+		let tagged = r.len > 0 && r[0] == '@';
+		let dir const byte[:] = if tagged { r[1..] } else { r[..] };
+		if full[..] == dir { return if tagged { str(base_name(dir), "/") } else { str("") }; }
+		let pre = str(dir, "/");
+		if starts_with(full[..], pre[..]) { return if tagged { str(base_name(dir), full[dir.len..]) } else { str(full[dir.len + 1..]) }; }
+	}
+	str("")
+}
+fn atex_grep_hit(q const byte[:], p0 const byte[:], kb_dir const byte[:], g int) byte[>..] {
+	if !is_plain_query(q) { return str(""); }
+	if p0.len > 0 { jit_repo(p0, kb_dir); }
+	if ADIR.len == 0 && (!file_exists(str(kb_dir, "/index.json")) || !load_kb(kb_dir)) { return str(""); }
+	kb_sweep();
+	if ENTRIES.len == 0 { return str(""); }
+	let sc = repo_scope(p0);
+	let wt = where_text(q, if g >= 4 { 3 } else { 4 }, sc[..]);
+	if WH_ID.len == 0 || FUZZY_ID.len > 0 { return str(""); }
+	var ans = str(wt);
+	let ids = copy(WH_ID);
+	let top_n = min(ids.len, if g >= 4 { 1 } else { 2 });
+	let fmc = if g >= 4 { 350 } else { 550 };
+	for i in 0..top_n {
+		ans.push('\n');
+		ans.append(file_query_text(ekey(ids[i]), entry_text(ids[i]), q, fmc)[..]);
+	}
+	ans
+}
 fn hook_pre(kb_dir const byte[:]) {
 	var inp byte[>..] = [];
 	read_stdin(inp);
@@ -1988,61 +2127,82 @@ fn hook_pre(kb_dir const byte[:]) {
 	if root < 0 { return; }
 	let tn, _ = json::as_string(d, json::member(d, root, "tool_name"));
 	let tin = json::member(d, root, "tool_input");
+	let cwd, _ = json::as_string(d, json::member(d, root, "cwd"));
+	let tp_s, oktp = json::as_string(d, json::member(d, root, "transcript_path"));
+	let has_tp = oktp && tp_s.len > 0;
 	let ctx = live_ctx(d, root, kb_dir);
 	let g = ctx_gear(ctx);
 	let sdir = sess_state_dir(d, root, kb_dir);
 	if tn == "Read" {
 		let path = tool_path_of(d, root);
 		if path.len == 0 || is_binary_path(path[..]) || json::member(d, tin, "pages") >= 0 { return; }
+		if g >= 2 { jit_repo(path[..], kb_dir); }
 		var raw byte[>..] = [];
 		if !read_file(path[..], raw) || raw.len == 0 || has_nul(raw[..]) { return; }
-		let hv = (hash(raw[..]) & 0x7FFFFFFFFFFFFFFF) as int;
+		let hv = (hash(raw[..]) >> 1) as int;
 		let tot = max(1, count_lines(raw[..]));
 		let has_off = json::member(d, tin, "offset") >= 0;
 		let has_lim = json::member(d, tin, "limit") >= 0;
 		let req_a = max(1, rp_num(d, tin, "offset"));
 		let lv = rp_num(d, tin, "limit");
-		let req_b = if has_lim && lv > 0 { min(tot, req_a + lv - 1) } else { tot };
+		let slim = read_slice_lim(g);
+		let clamp = g >= 1 && has_lim && lv > slim;
+		let eff_lv = if clamp { slim } else { lv };
+		let req_b = if has_lim && eff_lv > 0 { min(tot, req_a + eff_lv - 1) } else { tot };
 		let st = seen_lookup(sdir[..], path[..], hv, req_a, req_b);
 		if st == 2 && raw.len > dup_min(g) { pre_deny(str("[atex ctx=", ctx / 1000, "K] ", path, " (L", req_a, "-", req_b, ", unchanged) is already in live context above; use it directly without re-reading.")[..]); return; }
-		if st == 1 && !(has_off || has_lim) && g >= 1 { pre_deny(str("[atex ctx=", ctx / 1000, "K] L1-", SEEN_END, " and the symbol outline of ", path, " (unchanged, ", tot, " lines) are already above. Pass offset and limit (e.g. offset=", SEEN_END + 1, ", limit=100) for unread lines.")[..]); return; }
+		if st == 1 && !(has_off || has_lim) && has_tp { pre_deny(str("[atex ctx=", ctx / 1000, "K] L1-", SEEN_END, " and the symbol outline of ", path, " (unchanged, ", tot, " lines) are already above. Pass offset and limit (e.g. offset=", SEEN_END + 1, ", limit=", slim, ") for unread lines.")[..]); return; }
 		let cap_off = env_int("ATEX_TOOL_CAP", 4200) == 0;
-		let will_slice = !cap_off && !(has_off || has_lim) && g >= 1 && raw.len > read_cap(g) && tot > read_lines_cap(g) + 5;
+		let will_slice = !cap_off && has_tp && !(has_off || has_lim) && raw.len > read_cap(g) && tot > read_lines_cap(g) + 5;
 		let end_ln = if will_slice { max(1, count_lines(raw[..slice_cut_lines(raw[..], read_lines_cap(g), read_cap(g))])) } else { req_b };
 		seen_put(sdir[..], kb_dir, path[..], hv, req_a, end_ln);
+		if clamp { pre_update(d, tin, "limit", str(slim)[..], str("[atex ctx=", ctx / 1000, "K gear=", g, "] Clamped Read limit ", lv, "->", slim, " lines.")[..]); }
 	} else if tn == "Bash" {
 		let cmd, okc = json::as_string(d, json::member(d, tin, "command"));
 		if !okc || (find(cmd, "/atex-") >= 0 && find(cmd, ".txt") >= 0) { return; }
-		let target = shell_target(trim(cmd));
+		var sa = 1;
+		var sb = 0;
+		let target = shell_read_spec(trim(cmd), cwd, sa, sb);
 		var raw byte[>..] = [];
-		if target.len > 0 && read_file(target[..], raw) && raw.len > dup_min(g) {
-			let hv = (hash(raw[..]) & 0x7FFFFFFFFFFFFFFF) as int;
-			if seen_lookup(sdir[..], target[..], hv, 1, max(1, count_lines(raw[..]))) == 2 { pre_deny(str("[atex ctx=", ctx / 1000, "K] ", target, " is unchanged and already in live context above; do not cat it again.")[..]); }
+		if target.len > 0 && read_file(target[..], raw) && raw.len > 0 && !has_nul(raw[..]) {
+			if g >= 2 { jit_repo(target[..], kb_dir); }
+			let hv = (hash(raw[..]) >> 1) as int;
+			let tot = max(1, count_lines(raw[..]));
+			let req_b = if sb > 0 { min(tot, sb) } else { tot };
+			let st = seen_lookup(sdir[..], target[..], hv, sa, req_b);
+			if st == 2 && raw.len > dup_min(g) { pre_deny(str("[atex ctx=", ctx / 1000, "K] ", target, " (L", sa, "-", req_b, ", unchanged) is already in live context above; do not cat it again.")[..]); return; }
+			if st == 1 && sb == 0 { pre_deny(str("[atex ctx=", ctx / 1000, "K] L1-", SEEN_END, " + outline of ", target, " are already above; use sed -n '", SEEN_END + 1, ",", min(tot, SEEN_END + read_slice_lim(g)), "p' for unread lines.")[..]); return; }
+			if sb == 0 && g >= 1 && !is_binary_path(target[..]) && raw.len > read_cap(g) && tot > read_lines_cap(g) + 5 && env_int("ATEX_TOOL_CAP", 4200) != 0 {
+				let cut = slice_cut_lines(raw[..], read_lines_cap(g), read_cap(g));
+				let shown = max(1, count_lines(raw[..cut]));
+				seen_put(sdir[..], kb_dir, target[..], hv, 1, shown);
+				let outl = outline_tail(raw[cut..], shown + 1, outline_cap(g));
+				let ncmd = str("sed -n '1,", shown, "p' ", sh_q(target[..]));
+				pre_update(d, tin, "command", json_str(ncmd[..])[..], str("[atex ctx=", ctx / 1000, "K gear=", g, "] Sliced cat to L1-", shown, " of ", tot, " lines.", outl)[..]);
+				return;
+			}
+			seen_put(sdir[..], kb_dir, target[..], hv, sa, req_b);
+			return;
+		}
+		if g >= 3 {
+			var gdir byte[>..] = [];
+			let gpat = shell_grep_pat(trim(cmd), cwd, gdir);
+			let ans = if gpat.len > 0 { atex_grep_hit(gpat[..], gdir[..], kb_dir, g) } else { str("") };
+			if ans.len > 0 { pre_deny(str("[atex ctx=", ctx / 1000, "K · answered from index — pipe | cat to force raw rg]\n", ans)[..]); }
 		}
 	} else if tn == "Grep" && g >= 1 && json::kind(d, tin) == json::K_OBJ {
+		let pat, _ = json::as_string(d, json::member(d, tin, "pattern"));
+		let gp, okgp = json::as_string(d, json::member(d, tin, "path"));
+		let gpath const byte[:] = if okgp && gp.len > 0 { gp } else { cwd };
+		let plain_call = json::member(d, tin, "glob") < 0 && json::member(d, tin, "type") < 0 && json::member(d, tin, "offset") < 0;
+		let ans = if g >= 2 && plain_call { atex_grep_hit(pat, gpath, kb_dir, g) } else { str("") };
+		if g >= 3 && ans.len > 0 { pre_deny(str("[atex ctx=", ctx / 1000, "K · answered from index — pass offset=1 to force raw Grep]\n", ans)[..]); return; }
 		let glim = grep_lim(g);
 		let hn = json::member(d, tin, "head_limit");
 		let cur = rp_num(d, tin, "head_limit");
-		if hn < 0 || cur == 0 || cur > glim {
-			var uo = str("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"updatedInput\":{");
-			var any = false;
-			var c = d.nodes[tin].first;
-			while c >= 0 {
-				let nm = json::name_of(d, c);
-				if nm != "head_limit" {
-					if any { uo.push(','); }
-					any = true;
-					uo.append(json_str(nm)[..]);
-					uo.push(':');
-					je_emit(d, c, uo, -1);
-				}
-				c = d.nodes[c].next;
-			}
-			if any { uo.push(','); }
-			uo.append(str("\"head_limit\":", glim, "}}}\n")[..]);
-			write_stdout(uo[..]);
-			flush_stdout();
-		}
+		let need_hl = hn < 0 || cur == 0 || cur > glim;
+		let note = if ans.len > 0 { str("[atex index preview]\n", ans) } else { str("") };
+		if need_hl || note.len > 0 { pre_update(d, tin, if need_hl { "head_limit" } else { "" }, str(glim)[..], note[..]); }
 	}
 }
 fn hook_tool(kb_dir const byte[:]) {
@@ -2054,7 +2214,7 @@ fn hook_tool(kb_dir const byte[:]) {
 	let has_ce = env("ATEX_TOOL_CAP", cv) && cv.len > 0;
 	let ce = if has_ce { digits_or(cv[..], 4200) } else { -1 };
 	let cut = env_int("ATEX_RUN_CUT", 0);
-	if cut == 0 && (ce == 0 || inp.len <= 280) { return; }
+	if cut == 0 && (ce == 0 || inp.len <= 180) { return; }
 	var d = json::Doc {};
 	let root, _ = json::parse(trim(inp[..]), d);
 	if root < 0 { return; }
@@ -2074,7 +2234,8 @@ fn hook_tool(kb_dir const byte[:]) {
 		let ctx = live_ctx(d, root, kb_dir);
 		let g = ctx_gear(ctx);
 		let eff = if ce > 0 { ce } else { gear_cap(g) };
-		if inp.len > eff || (g >= 1 && LIVE_SOLO >= 5) { more = tool_capped(d, root, eff, g, ctx, ce > 0, kb_dir); }
+		let solo_lim = if g >= 2 { 3 } else { 4 };
+		if inp.len > eff || (g >= 1 && LIVE_SOLO >= solo_lim) { more = tool_capped(d, root, eff, g, ctx, ce > 0, kb_dir); }
 	}
 	if dirty {
 		var note = str("[atex check] After your edits, ");
@@ -2160,28 +2321,32 @@ fn tool_capped(d json::Doc&, root int, cap int, g int, ctx int, fixed_cap bool, 
 	let tn, _ = json::as_string(d, json::member(d, root, "tool_name"));
 	let tin = json::member(d, root, "tool_input");
 	let resp = json::member(d, root, "tool_response");
+	let tp_s, oktp = json::as_string(d, json::member(d, root, "transcript_path"));
 	let sdir = sess_state_dir(d, root, kb_dir);
 	var nudge byte[>..] = [];
-	if g >= 1 && LIVE_SOLO >= 5 {
+	let solo_lim = if g >= 2 { 3 } else { 4 };
+	if g >= 1 && LIVE_SOLO >= solo_lim {
 		clear_solo(sdir[..], kb_dir);
-		nudge = str("[atex ctx=", ctx / 1000, "K] Batch independent Read/Grep/Edit/Bash calls in one reply instead of one tool per reply.");
+		nudge = str("[atex ctx=", ctx / 1000, "K] Batch independent Read/Grep/Edit/Bash calls in one reply instead of one tool per reply", if g >= 2 { "; offload multi-file search to an Explore subagent (<=180 words)." } else { "." });
 	}
 	var path byte[>..] = [];
 	if tn == "Bash" {
 		let cmd, _ = json::as_string(d, json::member(d, tin, "command"));
-		if find(cmd, "/atex-") >= 0 && find(cmd, ".txt") >= 0 { return wrap_post("", nudge[..]); }
+		let is_atex_rd = find(cmd, "/atex-") >= 0 && find(cmd, ".txt") >= 0;
+		if is_atex_rd && g == 0 { return wrap_post("", nudge[..]); }
+		let bcap = if is_atex_rd { cap * 2 } else { cap };
 		let so, oko = json::as_string(d, json::member(d, resp, "stdout"));
 		let se, _ = json::as_string(d, json::member(d, resp, "stderr"));
 		let img, _ = json::as_bool(d, json::member(d, resp, "isImage"));
-		if !oko || img || so.len + se.len <= cap { return wrap_post("", nudge[..]); }
+		if !oko || img || so.len + se.len <= bcap { return wrap_post("", nudge[..]); }
 		var full = str(so);
 		if se.len > 0 {
 			if full.len > 0 { full.append("\n--- stderr ---\n"); }
 			full.append(se);
 		}
 		if !save_tool_out(d, root, kb_dir, full[..], path) { return wrap_post("", nudge[..]); }
-		let be = if se.len == 0 { 0 } else { min(se.len, max(cap / 3, cap - so.len)) };
-		let xo = excerpt_output(so, cap - be, path[..]);
+		let be = if se.len == 0 { 0 } else { min(se.len, max(bcap / 3, bcap - so.len)) };
+		let xo = excerpt_output(so, bcap - be, path[..]);
 		let xe = excerpt_output(se, be, path[..]);
 		var uo = str("{");
 		var any = false;
@@ -2200,7 +2365,7 @@ fn tool_capped(d json::Doc&, root int, cap int, g int, ctx int, fixed_cap bool, 
 		uo.push('}');
 		return wrap_post(uo[..], nudge[..]);
 	}
-	if tn == "Read" && g >= 1 && !fixed_cap && json::member(d, tin, "offset") < 0 && json::member(d, tin, "limit") < 0 {
+	if tn == "Read" && oktp && tp_s.len > 0 && !fixed_cap && json::member(d, tin, "offset") < 0 && json::member(d, tin, "limit") < 0 {
 		let rty, _ = json::as_string(d, json::member(d, resp, "type"));
 		let fn0 = json::member(d, resp, "file");
 		let body, okb = json::as_string(d, json::member(d, fn0, "content"));
@@ -2212,7 +2377,7 @@ fn tool_capped(d json::Doc&, root int, cap int, g int, ctx int, fixed_cap bool, 
 			let cut = slice_cut_lines(body, mln, rcap);
 			let shown = max(1, count_lines(body[..cut]));
 			var disk byte[>..] = [];
-			let hv = ((if fp.len > 0 && read_file(fp, disk) { hash(disk[..]) } else { hash(body) }) & 0x7FFFFFFFFFFFFFFF) as int;
+			let hv = ((if fp.len > 0 && read_file(fp, disk) { hash(disk[..]) } else { hash(body) }) >> 1) as int;
 			if fp.len > 0 { seen_put(sdir[..], kb_dir, fp, hv, 1, shown); }
 			let outl = outline_tail(body[cut..], shown + 1, outline_cap(g));
 			var note = str("[atex ctx=", ctx / 1000, "K gear=", g, "] Kept L1-", shown, " of ", tot, " lines (", body.len, "B). Pass offset and limit to Read (or atex_recall with query/lines) for exact lines below L", shown, ".", outl);
@@ -2233,6 +2398,78 @@ fn tool_capped(d json::Doc&, root int, cap int, g int, ctx int, fixed_cap bool, 
 			}
 			fo.push('}');
 			return wrap_post(repl_member_str(d, resp, "file", fo[..])[..], note[..]);
+		}
+		return wrap_post("", nudge[..]);
+	}
+	if tn == "Glob" && json::kind(d, resp) == json::K_OBJ {
+		let fns = json::member(d, resp, "filenames");
+		let nf = json::count(d, fns);
+		var full byte[>..] = [];
+		for i in 0..nf {
+			let s, oks = json::as_string(d, json::element(d, fns, i));
+			if oks {
+				if full.len > 0 { full.push('\n'); }
+				full.append(s);
+			}
+		}
+		if full.len > cap && nf > 5 && save_tool_out(d, root, kb_dir, full[..], path) {
+			var arr = str("[");
+			var used = 0;
+			var kept = 0;
+			for i in 0..nf {
+				let s, oks = json::as_string(d, json::element(d, fns, i));
+				if oks && (kept < 3 || used + s.len <= cap) {
+					if kept > 0 { arr.push(','); }
+					arr.append(json_str(s)[..]);
+					used += s.len + 2;
+					kept += 1;
+				}
+			}
+			if kept < nf {
+				arr.push(',');
+				arr.append(json_str(str("[atex: +", nf - kept, " more paths. Full output: ", path, "]")[..])[..]);
+				kept += 1;
+			}
+			arr.push(']');
+			var uo = str("{");
+			var sep = false;
+			var c = d.nodes[resp].first;
+			while c >= 0 {
+				let nm = json::name_of(d, c);
+				if sep { uo.push(','); }
+				sep = true;
+				uo.append(json_str(nm)[..]);
+				uo.push(':');
+				if nm == "filenames" { uo.append(arr[..]); }
+				else if nm == "numFiles" { uo.append(str(kept)[..]); }
+				else if nm == "truncated" { uo.append("true"); }
+				else { je_emit(d, c, uo, -1); }
+				c = d.nodes[c].next;
+			}
+			uo.push('}');
+			return wrap_post(uo[..], nudge[..]);
+		}
+		return wrap_post("", nudge[..]);
+	}
+	if tn == "Agent" && g >= 2 && json::kind(d, resp) == json::K_OBJ {
+		let cn = json::member(d, resp, "content");
+		let acap = cap * 2;
+		if json::kind(d, cn) == 5 && json::count(d, cn) > 0 {
+			var full byte[>..] = [];
+			var all_txt = true;
+			for i in 0..json::count(d, cn) {
+				let it = json::element(d, cn, i);
+				let ty, _ = json::as_string(d, json::member(d, it, "type"));
+				let tx, okt = json::as_string(d, json::member(d, it, "text"));
+				if ty != "text" || !okt { all_txt = false; }
+				else {
+					if full.len > 0 { full.push('\n'); }
+					full.append(tx);
+				}
+			}
+			if all_txt && full.len > acap && save_tool_out(d, root, kb_dir, full[..], path) {
+				return wrap_post(repl_member_str(d, resp, "content", str("[{\"type\":\"text\",\"text\":", json_str(excerpt_output(full[..], acap, path[..])[..]), "}]")[..])[..], nudge[..]);
+			}
 		}
 		return wrap_post("", nudge[..]);
 	}
@@ -2324,6 +2561,7 @@ fn run_install(bin_arg const byte[:], kb_dir const byte[:]) {
 				let moved = !old && find(was[..], window_key()) >= 0 && json::member(d, json::member(d, root, "env"), window_key()) < 0;
 				write_stdout(str("  + Claude Code compact windows. A window you set yourself is kept. To turn this off: atex install --no-compact-window\n", windows_text(d, root, "      "), if old { "      This Claude Code is older than 2.1.288, so one window covers every model. Update it and run atex install again to add the Claude Haiku 5.5 window.\n" } else if moved { "      The window moved out of CLAUDE_CODE_AUTO_COMPACT_WINDOW, which overrides the windows in settings. Claude Code sessions that are already open keep the old value until you restart them.\n" } else { "" })[..]);
 			}
+			if hr >= 0 && LEAN_STARTUP { write_stdout("  + Claude Code lean startup (syncClaudeAiSkills=false, syncClaudeAiPlugins=false, skillListingMaxDescChars=250)\n"); }
 		}
 		if is_dir(str(hm, "/.cursor")) { wire_cursor(hm[..], bin_path[..], kb_dir); }
 		if is_dir(str(hm, "/.cursor")) && wire_json_mcp(str(hm, "/.cursor/mcp.json")[..], bin_path[..], kb_dir) {
@@ -2699,7 +2937,12 @@ fn save_turn(d json::Doc&, root int) {
 	stt.append("turn_<n>, or atex_search.\n");
 	if files.len > 0 {
 		stt.append(str("Files touched this ", if own { "session" } else { "project" }, ":")[..]);
-		for f in files[max(0, files.len - 20)..] { stt.push(' '); stt.append(f[..]); }
+		for f in files[max(0, files.len - 20)..] {
+			stt.push(' ');
+			stt.append(f[..]);
+			var fraw byte[>..] = [];
+			if read_file(f[..], fraw) && fraw.len > 0 && !has_nul(fraw[..]) { stt.append(str("(L", count_lines(fraw[..]), ")")[..]); }
+		}
 		stt.push('\n');
 	}
 	for t in max(1, c - 2)..c + 1 {
@@ -2822,6 +3065,7 @@ fn hook_start(d json::Doc&, root int) {
 	let src, _ = json::as_string(d, json::member(d, root, "source"));
 	if src == "compact" || src == "clear" { delete_file(str(sess_state_dir(d, root, ADIR[..]), "/atex-seen.tsv")[..]); }
 	let cwd, _ = json::as_string(d, json::member(d, root, "cwd"));
+	if cwd.len > 0 { let kd = str(ADIR); jit_repo(cwd, kd[..]); }
 	var text = start_card(src, conv_key(d, root)[..], proj_slug(cwd)[..]);
 	if env_int("ATEX_TIP", 1) != 0 { text.append(str(if text.len > 0 { "\n" } else { "" }, "[atex] ", chain_tip())[..]); }
 	if text.len == 0 { return; }
@@ -2892,16 +3136,116 @@ fn tool_path_of(d json::Doc&, root int) byte[>..] {
 	if ok4 { out.append(p4); }
 	out
 }
+fn unquote_arg(s const byte[:]) const byte[:] {
+	let t = trim(s);
+	if t.len >= 2 && ((t[0] == '"' && t[t.len - 1] == '"') || (t[0] == '\'' && t[t.len - 1] == '\'')) { t[1..t.len - 1] } else { t }
+}
+fn join_cwd(cwd const byte[:], p const byte[:]) byte[>..] {
+	if p.len == 0 || is_abs(p) || cwd.len == 0 { str(p) } else { str(cwd, "/", p) }
+}
+fn has_shell_meta(s const byte[:]) bool {
+	for ch in ["|", ">", "<", ";", "&", "$", "`", "\n", "("] { if find(s, ch) >= 0 { return true; } }
+	false
+}
+fn shell_cd_split(cmd0 const byte[:], cwd0 const byte[:], eff_cwd byte[>..]&) const byte[:] {
+	let c = trim(cmd0);
+	eff_cwd.clear();
+	eff_cwd.append(cwd0);
+	if !starts_with(c, "cd ") { return c; }
+	let rest = c[3..];
+	let a1 = find(rest, "&&");
+	let a2 = find(rest, ";");
+	let sep = if a1 >= 0 && (a2 < 0 || a1 < a2) { a1 } else { a2 };
+	let slen = if sep == a1 && a1 >= 0 { 2 } else { 1 };
+	if sep <= 0 { return c; }
+	let dir = unquote_arg(rest[..sep]);
+	if dir.len == 0 || has_shell_meta(dir) { return c; }
+	let joined = join_cwd(cwd0, dir);
+	eff_cwd.clear();
+	eff_cwd.append(joined[..]);
+	trim(rest[sep + slen..])
+}
+fn shell_read_spec(cmd const byte[:], cwd const byte[:], a int&, b int&) byte[>..] {
+	a = 1;
+	b = 0;
+	var ecwd byte[>..] = [];
+	let c = shell_cd_split(cmd, cwd, ecwd);
+	if has_shell_meta(c) { return str(""); }
+	if starts_with(c, "cat ") || starts_with(c, "type ") {
+		let r = unquote_arg(c[if c[0] == 'c' { 4 } else { 5 }..]);
+		return if r.len == 0 || r[0] == '-' || find(r, " ") >= 0 { str("") } else { join_cwd(ecwd[..], r) };
+	}
+	if starts_with(c, "head ") {
+		let r0 = trim(c[5..]);
+		let r1 const byte[:] = if starts_with(r0, "-n ") { trim(r0[3..]) } else if r0.len > 1 && r0[0] == '-' { r0[1..] } else { "" };
+		let sp = find(r1, " ");
+		if sp <= 0 { return str(""); }
+		let n = digits_or(r1[..sp], 0);
+		let f = unquote_arg(r1[sp + 1..]);
+		if n <= 0 || f.len == 0 || f[0] == '-' || find(f, " ") >= 0 { return str(""); }
+		b = n;
+		return join_cwd(ecwd[..], f);
+	}
+	if starts_with(c, "sed -n ") {
+		let r0 = trim(c[7..]);
+		let sp = find(r0, " ");
+		if sp <= 0 { return str(""); }
+		let rng = unquote_arg(r0[..sp]);
+		let f = unquote_arg(r0[sp + 1..]);
+		if rng.len < 2 || rng[rng.len - 1] != 'p' || f.len == 0 || f[0] == '-' || find(f, " ") >= 0 { return str(""); }
+		let body = rng[..rng.len - 1];
+		let cm = find(body, ",");
+		let x = if cm > 0 { digits_or(body[..cm], 0) } else { digits_or(body, 0) };
+		let y = if cm > 0 { digits_or(body[cm + 1..], 0) } else { x };
+		if x <= 0 || y < x { return str(""); }
+		a = x;
+		b = y;
+		return join_cwd(ecwd[..], f);
+	}
+	str("")
+}
+fn shell_grep_pat(cmd const byte[:], cwd const byte[:], tdir byte[>..]&) byte[>..] {
+	let c = shell_cd_split(cmd, cwd, tdir);
+	if has_shell_meta(c) || !(starts_with(c, "rg ") || starts_with(c, "grep ")) { return str(""); }
+	var rest const byte[:] = trim(c[if c[0] == 'r' { 3 } else { 5 }..]);
+	var pat byte[>..] = [];
+	var sub byte[>..] = [];
+	var pos = 0;
+	while rest.len > 0 {
+		var tok const byte[:] = "";
+		if rest[0] == '\'' || rest[0] == '"' {
+			let q = rest[0];
+			var k = 1;
+			while k < rest.len && rest[k] != q { k += 1; }
+			if k >= rest.len { return str(""); }
+			tok = rest[1..k];
+			rest = trim(rest[k + 1..]);
+		} else {
+			let sp = find(rest, " ");
+			tok = if sp >= 0 { rest[..sp] } else { rest };
+			rest = if sp >= 0 { trim(rest[sp + 1..]) } else { "" };
+		}
+		if tok.len == 0 { continue; }
+		if pos == 0 && tok[0] == '-' {
+			if !(tok == "-n" || tok == "-r" || tok == "-R" || tok == "-rn" || tok == "-nr" || tok == "-Hn" || tok == "-nH" || tok == "-F" || tok == "-w") { return str(""); }
+			continue;
+		}
+		if pos == 0 { pat.append(tok); pos = 1; }
+		else if pos == 1 { sub.append(tok); pos = 2; }
+		else { return str(""); }
+	}
+	if sub.len > 0 {
+		let j = join_cwd(tdir[..], sub[..]);
+		tdir.clear();
+		tdir.append(j[..]);
+	}
+	if is_plain_query(pat[..]) { pat } else { str("") }
+}
 fn shell_target(cmd const byte[:]) byte[>..] {
-	var out byte[>..] = [];
-	var rest const byte[:] = cmd;
-	if starts_with(cmd, "cat ") { rest = trim(cmd[4..]); }
-	else if starts_with(cmd, "type ") { rest = trim(cmd[5..]); }
-	else { return out; }
-	if rest.len >= 2 && ((rest[0] == '"' && rest[rest.len - 1] == '"') || (rest[0] == '\'' && rest[rest.len - 1] == '\'')) { rest = rest[1..rest.len - 1]; }
-	if rest.len == 0 || rest[0] == '-' || find(rest, " ") >= 0 || find(rest, "|") >= 0 || find(rest, ">") >= 0 || find(rest, "<") >= 0 || find(rest, ";") >= 0 || find(rest, "&") >= 0 { return out; }
-	out.append(rest);
-	out
+	var a = 1;
+	var b = 0;
+	let p = shell_read_spec(cmd, "", a, b);
+	if b == 0 { p } else { str("") }
 }
 fn conv_key(d json::Doc&, root int) byte[>..] {
 	var out byte[>..] = [];
@@ -3625,7 +3969,7 @@ fn run_bench(tsv const byte[:]) {
 	write_stdout(out[..]);
 	flush_stdout();
 }
-struct RpEv { k int, a int, b int }
+struct RpEv { k int, a int, b int, c int }
 struct RpPol { name byte[>..], cap int, mask int, rho real, win int, trig int, keep int, least int, fresh int, trim int, roll int, lo int, rb int, start int, gears int }
 struct RpRes { tok real, rd real, wr real, out real, resets int, hi_tok real }
 fn rp_num(d json::Doc&, u int, name const byte[:]) int {
@@ -3633,13 +3977,26 @@ fn rp_num(d json::Doc&, u int, name const byte[:]) int {
 	if ok { v as int } else { 0 }
 }
 fn rp_cappable(n const byte[:]) int {
-	if n == "Bash" { 1 } else if (n == "WebFetch" || n == "WebSearch" || starts_with(n, "mcp__")) && !starts_with(n, "mcp__amnitex") { 2 } else if n == "Grep" { 8 } else { 0 }
+	if n == "Bash" { 1 } else if (n == "WebFetch" || n == "WebSearch" || starts_with(n, "mcp__")) && !starts_with(n, "mcp__amnitex") { 2 } else if n == "Grep" || n == "Glob" { 8 } else if n == "Agent" || n == "Task" { 1024 } else { 0 }
 }
 fn rp_mixkind(n const byte[:]) int { if n == "Bash" { 5 } else if n == "Read" { 7 } else if n == "Grep" || n == "Glob" { 8 } else if n == "WebFetch" || n == "WebSearch" || starts_with(n, "mcp__") { 9 } else if n == "Agent" || n == "Task" { 10 } else { 11 } }
+fn rp_is_nav(nm const byte[:], d json::Doc&, inp int) bool {
+	if nm == "Read" || nm == "Grep" || nm == "Glob" { return true; }
+	if nm != "Bash" { return false; }
+	let cmd, okc = json::as_string(d, json::member(d, inp, "command"));
+	if !okc { return false; }
+	var ec byte[>..] = [];
+	let c = shell_cd_split(cmd, "", ec);
+	starts_with(c, "rg ") || starts_with(c, "grep ") || starts_with(c, "cat ") || starts_with(c, "sed -n ") || starts_with(c, "head ") || starts_with(c, "find ") || starts_with(c, "ls ") || c == "ls" || starts_with(c, "git status") || starts_with(c, "git log") || starts_with(c, "git diff")
+}
 fn rp_parse(raw const byte[:], ev RpEv[>..]&, mix real[>..]&) {
 	var ld = json::Doc {};
 	var last_id byte[>..] = [];
 	var last_ctx = 0;
+	var call_idx = -1;
+	var call_tu = 0;
+	var call_nav = 0;
+	var nav_run = 0;
 	var tools = dictionary<uint, int> {};
 	var kinds = dictionary<uint, int> {};
 	var rseen = dictionary<uint, int> {};
@@ -3659,11 +4016,20 @@ fn rp_parse(raw const byte[:], ev RpEv[>..]&, mix real[>..]&) {
 			let u = json::member(ld, msg, "usage");
 			let total = rp_num(ld, u, "input_tokens") + rp_num(ld, u, "cache_read_input_tokens") + rp_num(ld, u, "cache_creation_input_tokens");
 			if id != last_id[..] && total >= 1000 {
-				if rp_is_drop(last_ctx, total) { clear(rseen); }
+				if call_idx >= 0 {
+					if call_tu == 1 && call_nav == 1 {
+						nav_run += 1;
+						if nav_run >= 2 { ev[call_idx].c = 1; }
+					} else if call_tu > 0 { nav_run = 0; }
+				}
+				if rp_is_drop(last_ctx, total) { clear(rseen); nav_run = 0; }
 				last_ctx = total;
 				last_id.clear();
 				last_id.append(id);
-				ev.push(RpEv { k: 0, a: total, b: rp_num(ld, u, "output_tokens") });
+				call_idx = ev.len;
+				call_tu = 0;
+				call_nav = 0;
+				ev.push(RpEv { k: 0, a: total, b: rp_num(ld, u, "output_tokens"), c: 0 });
 			}
 			for i in 0..json::count(ld, ct) {
 				let it = json::element(ld, ct, i);
@@ -3672,6 +4038,8 @@ fn rp_parse(raw const byte[:], ev RpEv[>..]&, mix real[>..]&) {
 					let tid, _ = json::as_string(ld, json::member(ld, it, "id"));
 					let nm, _ = json::as_string(ld, json::member(ld, it, "name"));
 					let inp = json::member(ld, it, "input");
+					call_tu += 1;
+					if rp_is_nav(nm, ld, inp) { call_nav += 1; }
 					if nm == "Edit" || nm == "Write" || nm == "MultiEdit" {
 						let fp, _ = json::as_string(ld, json::member(ld, inp, "file_path"));
 						if fp.len > 0 { insert(rseen, hash(str(fp, ":0:0")[..]), 0); insert(eseen, hash(str(fp, ":0:0")[..]), 0); }
@@ -3680,12 +4048,26 @@ fn rp_parse(raw const byte[:], ev RpEv[>..]&, mix real[>..]&) {
 					if nm == "Read" {
 						let fp, _ = json::as_string(ld, json::member(ld, inp, "file_path"));
 						let whole = json::member(ld, inp, "limit") < 0 && json::member(ld, inp, "offset") < 0;
-						let rk = if whole { str(fp, ":0:0") } else { str(fp, ":", rp_num(ld, inp, "offset"), ":", rp_num(ld, inp, "limit")) };
+						let lv = rp_num(ld, inp, "limit");
+						let rk = if whole { str(fp, ":0:0") } else { str(fp, ":", rp_num(ld, inp, "offset"), ":", lv) };
 						let dup = fp.len > 0 && (get(rseen, hash(rk[..]), 0) == 1 || get(rseen, hash(str(fp, ":0:0")[..]), 0) == 1);
 						let edup = fp.len > 0 && (get(eseen, hash(rk[..]), 0) == 1 || get(eseen, hash(str(fp, ":0:0")[..]), 0) == 1);
 						if fp.len > 0 && !dup { insert(rseen, hash(rk[..]), 1); }
 						if fp.len > 0 && !edup { insert(eseen, hash(rk[..]), 1); }
-						flag = (if whole { 4 } else { 0 }) | (if dup { 32 } else { 0 }) | (if edup { 128 } else { 0 });
+						flag = (if whole { 4 } else if lv > 40 { 512 } else { 0 }) | (if dup { 32 } else { 0 }) | (if edup { 128 } else { 0 });
+					} else if nm == "Bash" {
+						let cmd, okc = json::as_string(ld, json::member(ld, inp, "command"));
+						var sa = 1;
+						var sb = 0;
+						let stgt = if okc { shell_read_spec(cmd, "", sa, sb) } else { str("") };
+						if stgt.len > 0 {
+							let rk = if sb == 0 { str(stgt, ":0:0") } else { str(stgt, ":", sa, ":", sb) };
+							let dup = get(rseen, hash(rk[..]), 0) == 1 || get(rseen, hash(str(stgt, ":0:0")[..]), 0) == 1;
+							let edup = get(eseen, hash(rk[..]), 0) == 1 || get(eseen, hash(str(stgt, ":0:0")[..]), 0) == 1;
+							if !dup { insert(rseen, hash(rk[..]), 1); }
+							if !edup { insert(eseen, hash(rk[..]), 1); }
+							flag = flag | (if sb == 0 { 512 } else { 0 }) | (if dup { 32 } else { 0 }) | (if edup { 128 } else { 0 });
+						}
 					}
 					insert(tools, hash(tid), flag);
 					insert(kinds, hash(tid), rp_mixkind(nm));
@@ -3714,7 +4096,7 @@ fn rp_parse(raw const byte[:], ev RpEv[>..]&, mix real[>..]&) {
 						let cs, okc = json::as_string(ld, c);
 						var n = if okc { cs.len } else { 0 };
 						if !okc { for j in 0..json::count(ld, c) { let tx, okt = json::as_string(ld, json::member(ld, json::element(ld, c, j), "text")); if okt { n += tx.len; } } }
-						ev.push(RpEv { k: 1, a: n, b: get(tools, hash(tid), 0) });
+						ev.push(RpEv { k: 1, a: n, b: get(tools, hash(tid), 0), c: 0 });
 						mix[get(kinds, hash(tid), 11)] += n as real;
 					} else if bt == "text" {
 						let tx, _ = json::as_string(ld, json::member(ld, it, "text"));
@@ -3724,9 +4106,15 @@ fn rp_parse(raw const byte[:], ev RpEv[>..]&, mix real[>..]&) {
 					}
 				}
 			}
-			if real_text { ev.push(RpEv { k: 2, a: 0, b: 0 }); }
+			if real_text {
+				if call_idx >= 0 && call_tu == 1 && call_nav == 1 && nav_run + 1 >= 2 { ev[call_idx].c = 1; }
+				call_idx = -1;
+				nav_run = 0;
+				ev.push(RpEv { k: 2, a: 0, b: 0, c: 0 });
+			}
 		}
 	}
+	if call_idx >= 0 && call_tu == 1 && call_nav == 1 && nav_run + 1 >= 2 { ev[call_idx].c = 1; }
 }
 fn rp_is_drop(prev int, cur int) bool { prev > 0 && cur * 10 < prev * 7 && prev - cur > 30000 }
 fn rp_sim(ev const RpEv[:], p const RpPol&, r real, post int, base int) RpRes {
@@ -3738,8 +4126,9 @@ fn rp_sim(ev const RpEv[:], p const RpPol&, r real, post int, base int) RpRes {
 	var live int[>..] = [];
 	var live0 = 0;
 	let tr = if p.start > 0 { max(0, base - p.start) } else { p.trim };
-	let unroll = p.gears >= 2;
-	let use_gears = p.gears == 1 || p.gears == 3;
+	let unroll = p.gears == 2 || p.gears == 3 || p.gears == 5;
+	let use_gears = p.gears == 1 || p.gears == 3 || p.gears == 4 || p.gears == 5;
+	let use_jit = p.gears == 4 || p.gears == 5;
 	let dup_bit = if unroll { 128 } else { 32 };
 	for e in ev {
 		if e.k == 2 {
@@ -3753,10 +4142,10 @@ fn rp_sim(ev const RpEv[:], p const RpPol&, r real, post int, base int) RpRes {
 		} else if e.k == 1 {
 			var tk = (e.a as real * r) as int;
 			if use_gears {
-				let g = ctx_gear(if prev > 0 { prev } else { base });
+				let g = ctx_gear(if prev > 0 { prev } else { max(0, base - tr) });
 				let is_dup = (e.b & dup_bit) != 0 && e.a > dup_min(g);
-				let cc = if is_dup { 120 } else if (e.b & 4) != 0 && g >= 1 && e.a > read_cap(g) { read_cap(g) + outline_cap(g) / 2 } else if (e.b & 11) != 0 && e.a > gear_cap(g) { gear_cap(g) } else { 0 };
-				let rg = if is_dup { 0.05 } else if (e.b & 4) != 0 { 0.2 } else { 0.15 };
+				let cc = if is_dup { 120 } else if (e.b & 4) != 0 && e.a > read_cap(g) { read_cap(g) + outline_cap(g) / 2 } else if (e.b & 512) != 0 && g >= 1 && e.a > read_cap(g) { read_cap(g) } else if (e.b & 1024) != 0 && g >= 2 && e.a > gear_cap(g) * 2 { gear_cap(g) * 2 } else if (e.b & 11) != 0 && e.a > gear_cap(g) { gear_cap(g) } else { 0 };
+				let rg = if is_dup { 0.05 } else if (e.b & 4) != 0 || (e.b & 512) != 0 { 0.18 } else { 0.12 };
 				let ctk = max(1, (cc as real * r) as int);
 				if cc > 0 && tk > ctk {
 					removed += ((1.0 - rg) * (tk - ctk) as real) as int;
@@ -3777,39 +4166,48 @@ fn rp_sim(ev const RpEv[:], p const RpPol&, r real, post int, base int) RpRes {
 					removed = 0;
 					live.clear();
 					live0 = 0;
-					prev = base - tr;
+					prev = max(0, base - tr);
 				}
 			}
 			let raw_c = if unroll { organic } else { e.a };
 			last = e.a;
-			var c = max(raw_c - removed, min(raw_c, base)) - tr;
-			if p.roll > 0 && c > base - tr + p.roll {
+			if use_jit && e.c == 1 && prev > 0 && !dropped {
+				removed += e.b / 2;
+				let c2 = max(0, max(raw_c - removed, min(raw_c, base)) - tr);
+				let wr_add = max(0, c2 - prev);
+				t.wr += wr_add as real;
+				t.tok += wr_add as real;
+				prev = max(prev, c2);
+				continue;
+			}
+			var c = max(0, max(raw_c - removed, min(raw_c, base)) - tr);
+			if p.roll > 0 && c > max(0, base - tr) + p.roll {
 				t.resets += 1;
 				let held = base + p.lo + p.rb;
 				removed = max(0, raw_c - held);
-				c = min(raw_c, held) - tr;
-				prev = base - tr;
+				c = max(0, min(raw_c, held) - tr);
+				prev = max(0, base - tr);
 			} else if p.win > 0 && c > p.win {
 				t.rd += c as real;
 				t.tok += c as real;
 				t.out += 8000.0;
 				t.resets += 1;
-				if unroll { organic = post; removed = 0; c = post - tr; } else { removed = max(0, raw_c - post); c = min(raw_c, post) - tr; }
+				if unroll { organic = post; removed = 0; c = max(0, post - tr); } else { removed = max(0, raw_c - post); c = max(0, min(raw_c, post) - tr); }
 				live.clear();
 				live0 = 0;
-				prev = base - tr;
+				prev = max(0, base - tr);
 			} else if p.trig > 0 && c > p.trig && live.len - p.keep > live0 {
 				var sum = 0;
 				for i in live0..live.len - p.keep { sum += live[i]; }
 				if sum >= p.least {
 					removed += sum;
-					c = max(c - sum, base - tr);
+					c = max(c - sum, max(0, base - tr));
 					live0 = live.len - p.keep;
-					prev = min(prev, base - tr);
+					prev = min(prev, max(0, base - tr));
 					t.resets += 1;
 				}
 			}
-			if e.a >= 95000 { t.hi_tok += max(0, c - base) as real; }
+			if e.a >= 95000 { t.hi_tok += max(0, c - max(0, base - tr)) as real; }
 			t.tok += c as real;
 			t.rd += min(prev, c) as real;
 			t.wr += max(0, c - prev) as real;
@@ -3820,7 +4218,7 @@ fn rp_sim(ev const RpEv[:], p const RpPol&, r real, post int, base int) RpRes {
 }
 fn rp_cost(t const RpRes&, w real) real { t.rd * 0.05 + t.wr * w + t.out * 5.0 }
 fn rp_pol(name const byte[:], cap int, mask int, win int, trig int, fresh int, trim int) RpPol { RpPol { name: str(name), cap: cap * 1000, mask: mask, rho: 0.3, win: win * 1000, trig: trig * 1000, keep: 3, least: 20000, fresh: fresh, trim: trim * 1000, roll: 0, lo: 0, rb: 0, start: 0, gears: 0 } }
-fn rp_gear_pol(name const byte[:], win int, gears int) RpPol { RpPol { name: str(name), cap: 0, mask: 0, rho: 0.2, win: win * 1000, trig: 0, keep: 3, least: 20000, fresh: 0, trim: 0, roll: 0, lo: 0, rb: 0, start: 0, gears: gears } }
+fn rp_gear_pol(name const byte[:], win int, gears int, trim int, roll int) RpPol { RpPol { name: str(name), cap: 0, mask: 0, rho: 0.2, win: win * 1000, trig: 0, keep: 3, least: 20000, fresh: 0, trim: trim * 1000, roll: roll * 1000, lo: if roll > 0 { 10000 } else { 0 }, rb: if roll > 0 { 5000 } else { 0 }, start: 0, gears: gears } }
 fn rp_roll(name const byte[:], hi int, lo int, rb int, start int) RpPol { RpPol { name: str(name), cap: 0, mask: 0, rho: 0.3, win: 0, trig: 0, keep: 3, least: 20000, fresh: 0, trim: 0, roll: hi * 1000, lo: lo * 1000, rb: rb * 1000, start: start * 1000, gears: 0 } }
 fn run_replay(dir0 const byte[:]) {
 	var dir = str(dir0);
@@ -3865,6 +4263,7 @@ fn run_replay(dir0 const byte[:]) {
 	var bases int[>..] = [];
 	var calls = 0;
 	var hi_calls = 0;
+	var nav_calls = 0;
 	var dup_chars = 0;
 	var turns = 0;
 	var grown = 0.0;
@@ -3885,6 +4284,7 @@ fn run_replay(dir0 const byte[:]) {
 			} else if e.k == 2 { turns += 1; clean = false; } else {
 				calls += 1;
 				if e.a >= 95000 { hi_calls += 1; }
+				if e.c == 1 { nav_calls += 1; }
 				if nres > 0 { solo[2] += 1.0; solo[3] += e.a as real; }
 				if nres == 1 { solo[0] += 1.0; solo[1] += e.a as real; }
 				nres = 0;
@@ -3908,10 +4308,14 @@ fn run_replay(dir0 const byte[:]) {
 	let r = if ratios.len > 0 { max(ratios[ratios.len / 2], 0.1) } else { 0.28 };
 	var pols RpPol[>..] = [];
 	pols.push(rp_pol("today", 0, 0, 0, 0, 0, 0));
-	pols.push(rp_gear_pol("atex gears (progressive)", 0, 1));
-	pols.push(rp_gear_pol("atex gears + 400K window", 370, 3));
-	pols.push(rp_gear_pol("atex gears + 550K window", 520, 3));
-	pols.push(rp_gear_pol("atex gears + 850K window", 820, 3));
+	pols.push(rp_gear_pol("atex gears (progressive)", 0, 1, 0, 0));
+	pols.push(rp_gear_pol("atex gears + lean startup", 0, 1, 15, 0));
+	pols.push(rp_gear_pol("atex full (gears + JIT + lean)", 0, 4, 15, 0));
+	pols.push(rp_gear_pol("atex full + 290K window", 257, 5, 15, 0));
+	pols.push(rp_gear_pol("atex full + 320K window", 287, 5, 15, 0));
+	pols.push(rp_gear_pol("atex full + /clear +80K", 0, 5, 15, 80));
+	pols.push(rp_gear_pol("atex gears + 400K window", 370, 3, 0, 0));
+	pols.push(rp_gear_pol("atex gears + 550K window", 520, 3, 0, 0));
 	pols.push(rp_pol("compact at 200K", 0, 0, 200, 0, 0, 0));
 	pols.push(rp_pol("compact at 250K", 0, 0, 250, 0, 0, 0));
 	pols.push(rp_pol("compact at 300K", 0, 0, 300, 0, 0, 0));
@@ -3960,7 +4364,7 @@ fn run_replay(dir0 const byte[:]) {
 	var msum = 0.0;
 	for x in mix { msum += x; }
 	write_stdout(str("\ngrowth=", (grown / 1000000.0) as int, "M output=", (made / 1000000.0) as int, "M avg_context=", (b.tok / max(calls as real, 1.0)) as int, " growth_per_call=", (grown / max(calls as real, 1.0)) as int, " calls_per_turn=", calls / max(turns, 1), " today_reads=", fmt(100.0 * b.rd * 0.05 / max(rp_cost(b, 2.0), 1.0), 1), "% today_writes=", fmt(100.0 * b.wr * 2.0 / max(rp_cost(b, 2.0), 1.0), 1), "% one_call_replies=", fmt(100.0 * solo[0] / max(solo[2], 1.0), 1), "% one_call_input=", fmt(100.0 * solo[1] / max(solo[3], 1.0), 1), "%\n")[..]);
-	write_stdout(str("[high-context >=95K] calls=", hi_calls, "/", calls, " duplicate_read_chars=", dup_chars / 1000, "KB high_growth_saved=", fmt(100.0 * (1.0 - totals[1].hi_tok / max(b.hi_tok, 1.0)), 1), "% compactions=", b.resets, "->", totals[3].resets, "\n")[..]);
+	write_stdout(str("[high-context >=95K] calls=", hi_calls, "/", calls, " solo_nav_chains=", nav_calls, " duplicate_read_chars=", dup_chars / 1000, "KB hooks_high_saved=", fmt(100.0 * (1.0 - totals[1].hi_tok / max(b.hi_tok, 1.0)), 1), "% full_high_saved=", fmt(100.0 * (1.0 - totals[3].hi_tok / max(b.hi_tok, 1.0)), 1), "% compactions=", b.resets, "->", totals[4].resets, "\n")[..]);
 	for i in 0..names.len { if names[i].len > 0 { write_stdout(str(names[i], ": ", fmt(100.0 * mix[i] / max(msum, 1.0), 1), "% (", (mix[i] * r / 1000000.0) as int, "M tokens)\n")[..]); } }
 	write_stdout("\n\"cut +A to +B, back C, start D\" means: when context reaches A above startup, cut it to B above startup, read back C, with a startup size of D.\n\n");
 	for k in 0..pols.len {
@@ -4543,13 +4947,16 @@ fn main() {
 			flush_stdout();
 			return;
 		} else if a == "--help" || a == "-h" || a == "help" {
-			write_stdout("atex 0.4.8 (gold/helium-native)\nUsage:\n  atex [serve] [--atex-dir <dir>]     Run MCP stdio server\n  atex init [project_dir] [--atex-dir <dir>]  Index project docs & code into KB\n  atex compact [--prune-sessions] [--atex-dir <dir>]  Reclaim dead page bytes and optionally cap oversized session logs\n  atex install [--atex-dir <dir>] [--no-compact-window]  Wire Claude Code, Cursor, Windsurf, Gemini, Codex, Grok\n  atex uninstall                      Remove the wiring; knowledge bases stay\n  atex doctor                         Check the wiring\n  atex replay [projects_dir]          Model what each setting would have saved on your own Claude Code sessions\n  atex run \"<task>\" [--cut <tokens>] [--parts <n>] [--check \"<command>\"] [--allow-all] [-- <claude flags>]  Run a task in Claude Code in small parts, cutting context between them; --check runs your test command after every edit\n  atex stats [--atex-dir <dir>]       Print knowledge base statistics\n  atex bench <questions.tsv>          Measure answer recall and output size vs whole-file reads\n  atex update [--check] [--off | --on]  Install the newest signed release (atex serve checks once a day unless --off)\n  atex --selftest                     Run end-to-end TexGrid & byte-page self-test\n");
+			write_stdout("atex 0.4.8 (gold/helium-native)\nUsage:\n  atex [serve] [--atex-dir <dir>]     Run MCP stdio server\n  atex init [project_dir] [--atex-dir <dir>]  Index project docs & code into KB\n  atex compact [--prune-sessions] [--atex-dir <dir>]  Reclaim dead page bytes and optionally cap oversized session logs\n  atex install [--atex-dir <dir>] [--lean-startup] [--no-compact-window]  Wire Claude Code, Cursor, Windsurf, Gemini, Codex, Grok\n  atex uninstall                      Remove the wiring; knowledge bases stay\n  atex doctor                         Check the wiring\n  atex replay [projects_dir]          Model what each setting would have saved on your own Claude Code sessions\n  atex run \"<task>\" [--cut <tokens>] [--parts <n>] [--check \"<command>\"] [--allow-all] [-- <claude flags>]  Run a task in Claude Code in small parts, cutting context between them; --check runs your test command after every edit\n  atex stats [--atex-dir <dir>]       Print knowledge base statistics\n  atex bench <questions.tsv>          Measure answer recall and output size vs whole-file reads\n  atex update [--check] [--off | --on]  Install the newest signed release (atex serve checks once a day unless --off)\n  atex --selftest                     Run end-to-end TexGrid & byte-page self-test\n");
 			flush_stdout();
 			return;
 		} else if a == "--selftest" || a == "selftest" {
 			exit(run_selftest());
 		} else if a == "--no-compact-window" {
 			NO_WINDOW = true;
+			i += 1;
+		} else if a == "--lean-startup" {
+			LEAN_STARTUP = true;
 			i += 1;
 		} else if a == "--prune-sessions" {
 			prune_sess = true;

@@ -3,7 +3,7 @@
     "Stop": [{"hooks": [{"type": "command", "command": "atex hook stop"}]}],
     "SessionStart": [{"hooks": [{"type": "command", "command": "atex hook start"}]}],
     "PreToolUse": [{"matcher": "Read|Bash|Grep", "hooks": [{"type": "command", "command": "atex hook pre"}]}],
-    "PostToolUse": [{"matcher": "Bash|Read|Grep|WebFetch|WebSearch|mcp__.*", "hooks": [{"type": "command", "command": "atex hook tool"}]}],
+    "PostToolUse": [{"matcher": "Bash|Read|Grep|Glob|Agent|WebFetch|WebSearch|mcp__.*", "hooks": [{"type": "command", "command": "atex hook tool"}]}],
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "atex hook prompt"}]}],
     "PreCompact": [{"hooks": [{"type": "command", "command": "atex hook compact"}]}]
   }
