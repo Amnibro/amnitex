@@ -241,6 +241,10 @@ fn test_shared() {
 	check("a resumed session gets no saved state", has(slurp(so[..])[..], "as few replies") && !has(slurp(so[..])[..], "Restored working state"));
 	let two = rpc(kb[..], str(call_line(1, "atex_remember", "{\"key\":\"foo\",\"text\":\"first zebra fact\"}"), call_line(2, "atex_search", "{\"query\":\"zebra\"}"), call_line(3, "atex_remember", "{\"key\":\"foo\",\"text\":\"second giraffe note\"}"), call_line(4, "atex_search", "{\"query\":\"zebra\"}"))[..]);
 	check("search forgets overwritten text", two.len == 4 && !has(two[3][..], "giraffe"));
+	let fg = rpc(kb[..], str(call_line(1, "atex_forget", "{\"key\":\"foo\"}"), call_line(2, "atex_recall", "{\"key\":\"manual::foo\"}"), call_line(3, "atex_search", "{\"query\":\"giraffe\"}"))[..]);
+	check("atex_forget removes stored entry from recall and search", fg.len == 3 && has(fg[0][..], "forgot manual::foo") && has(fg[1][..], "(not found)") && !has(fg[2][..], "manual::foo"));
+	one(kb[..], "atex_remember", "{\"key\":\"cli_del\",\"text\":\"ephemeral cli fact\"}");
+	check("atex forget CLI removes entry and misses exit 1", run_command(str(quote(BIN[..]), " forget cli_del --atex-dir ", quote(kb[..]), " > /dev/null 2>&1")[..]) == 0 && has(one(kb[..], "atex_recall", "{\"key\":\"manual::cli_del\"}")[..], "(not found)") && run_command(str(quote(BIN[..]), " forget cli_del --atex-dir ", quote(kb[..]), " > /dev/null 2>&1")[..]) == 1);
 	mkdirs(str(kb, "/write.lock")[..]);
 	write_file(str(kb, "/write.lock/owner")[..], "atex");
 	run_command(str("touch -d '2 minutes ago' ", quote(str(kb, "/write.lock/owner")))[..]);
@@ -780,6 +784,11 @@ fn test_gears() {
 	check("first Read of medium file is allowed", slurp(ho[..]).len == 0);
 	run_command(pre[..]);
 	check("duplicate unchanged Read is denied", has(slurp(ho[..])[..], "\"permissionDecision\":\"deny\"") && has(slurp(ho[..])[..], "unchanged"));
+	write_file(hi[..], str("{\"session_id\":\"g2\",\"agent_id\":\"sub_worker_7\",\"transcript_path\":", js(tp2[..]), ",\"tool_name\":\"Read\",\"tool_use_id\":\"m1_sub\",\"tool_input\":{\"file_path\":", js(mf[..]), "}}")[..]);
+	run_command(pre[..]);
+	check("subagent with distinct agent_id gets isolated Read state", slurp(ho[..]).len == 0);
+	run_command(pre[..]);
+	check("subagent duplicate unchanged Read is denied within its own state", has(slurp(ho[..])[..], "\"permissionDecision\":\"deny\""));
 	write_file(hi[..], str("{\"session_id\":\"g2\",\"transcript_path\":", js(tp2[..]), ",\"tool_name\":\"Bash\",\"tool_use_id\":\"c1\",\"tool_input\":{\"command\":", js(str("cd ", str(root, "/src"), " && cat med.amni")[..]), "}}")[..]);
 	run_command(pre[..]);
 	check("compound cd && cat of already-read unchanged file is denied", has(slurp(ho[..])[..], "\"permissionDecision\":\"deny\""));

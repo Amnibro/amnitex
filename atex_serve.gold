@@ -943,6 +943,17 @@ fn save_kb_entry(full_key const byte[:], text const byte[:]) {
 	put_kb_entry_mem(full_key, text, text.len, true);
 	flush_index();
 }
+fn forget_kb_entry(key const byte[:]) byte[>..] {
+	let id = if kfind(key) >= 0 { kfind(key) } else { kfind(str("manual::", key)[..]) };
+	if id < 0 || ENTRIES[id].len == 0 { return str(""); }
+	let fk = str(ekey(id));
+	ENTRIES[id].len = 0;
+	ENTRIES[id].src_bytes = 0;
+	GBUILT = false;
+	HY_BUILT = false;
+	flush_index();
+	fk
+}
 fn resolve_default_dir(out byte[>..]&) {
 	if env("ATEX_DIR", out) && out.len > 0 { return; }
 	out.clear();
@@ -1869,11 +1880,29 @@ fn read_slice_lim(g int) int { if g >= 4 { 25 } else if g == 3 { 40 } else if g 
 fn outline_cap(g int) int { if g >= 4 { 280 } else if g == 3 { 400 } else if g == 2 { 550 } else if g == 1 { 850 } else { 1100 } }
 fn dup_min(g int) int { if g >= 4 { 90 } else if g == 3 { 170 } else if g == 2 { 350 } else if g == 1 { 700 } else { 1500 } }
 fn grep_lim(g int) int { if g >= 4 { 7 } else if g == 3 { 10 } else if g == 2 { 15 } else { 30 } }
+fn agent_tag(d json::Doc&, root int, sid const byte[:]) byte[>..] {
+	let aid, oka = json::as_string(d, json::member(d, root, "agent_id"));
+	let tp, okt = json::as_string(d, json::member(d, root, "transcript_path"));
+	let sl = if okt { rfind(tp, "/") } else { -1 };
+	let base const byte[:] = if sl >= 0 { tp[sl + 1..] } else if okt { tp } else { "" };
+	let dot = rfind(base, ".");
+	let stem const byte[:] = if dot > 0 { base[..dot] } else { base };
+	let raw const byte[:] = if oka && aid.len > 0 { aid } else { stem };
+	var clean byte[>..] = [];
+	var i = 0;
+	while i < raw.len && clean.len < 48 {
+		let c = raw[i];
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' { clean.push(c); }
+		i += 1;
+	}
+	if clean.len > 0 && clean[..] != sid { str("-", clean) } else { str("") }
+}
 fn sess_state_dir(d json::Doc&, root int, kb_dir const byte[:]) byte[>..] {
 	let tp, okt = json::as_string(d, json::member(d, root, "transcript_path"));
 	let sid = conv_key(d, root);
+	let tag = agent_tag(d, root, sid[..]);
 	let sl = rfind(tp, "/");
-	if okt && sl > 0 && sid[..] != "default" { str(tp[..sl], "/", sid) } else { str(kb_dir, "/out/", sid) }
+	if okt && sl > 0 && sid[..] != "default" { str(tp[..sl], "/", sid, tag) } else { str(kb_dir, "/out/", sid, tag) }
 }
 fn ensure_sdir(sdir const byte[:], kb_dir const byte[:]) {
 	if starts_with(sdir, kb_dir) { make_dir(kb_dir); make_dir(str(kb_dir, "/out")); }
@@ -3309,7 +3338,8 @@ fn shrink_msg(path const byte[:], raw const byte[:], dup bool) byte[>..] {
 }
 fn consider_path(d json::Doc&, root int, path const byte[:], inline const byte[:], inform_agent bool) bool {
 	if path.len == 0 { return false; }
-	let conv = conv_key(d, root);
+	let sid = conv_key(d, root);
+	let conv = str(sid, agent_tag(d, root, sid[..]));
 	var raw byte[>..] = [];
 	if !load_bytes(path, inline, raw) { return false; }
 	let dup = already_seen(conv[..], path);
@@ -4952,7 +4982,7 @@ fn main() {
 			flush_stdout();
 			return;
 		} else if a == "--help" || a == "-h" || a == "help" {
-			write_stdout("atex 0.4.9 (gold/helium-native)\nUsage:\n  atex [serve] [--atex-dir <dir>]     Run MCP stdio server\n  atex init [project_dir] [--atex-dir <dir>]  Index project docs & code into KB\n  atex compact [--prune-sessions] [--atex-dir <dir>]  Reclaim dead page bytes and optionally cap oversized session logs\n  atex install [--atex-dir <dir>] [--lean-startup] [--no-compact-window]  Wire Claude Code, Cursor, Windsurf, Gemini, Codex, Grok\n  atex uninstall                      Remove the wiring; knowledge bases stay\n  atex doctor                         Check the wiring\n  atex replay [projects_dir]          Model what each setting would have saved on your own Claude Code sessions\n  atex run \"<task>\" [--cut <tokens>] [--parts <n>] [--check \"<command>\"] [--allow-all] [-- <claude flags>]  Run a task in Claude Code in small parts, cutting context between them; --check runs your test command after every edit\n  atex stats [--atex-dir <dir>]       Print knowledge base statistics\n  atex bench <questions.tsv>          Measure answer recall and output size vs whole-file reads\n  atex update [--check] [--off | --on]  Install the newest signed release (atex serve checks once a day unless --off)\n  atex --selftest                     Run end-to-end TexGrid & byte-page self-test\n");
+			write_stdout("atex 0.4.9 (gold/helium-native)\nUsage:\n  atex [serve] [--atex-dir <dir>]     Run MCP stdio server\n  atex init [project_dir] [--atex-dir <dir>]  Index project docs & code into KB\n  atex forget <key> [--atex-dir <dir>]  Remove an entry from the KB\n  atex compact [--prune-sessions] [--atex-dir <dir>]  Reclaim dead page bytes and optionally cap oversized session logs\n  atex install [--atex-dir <dir>] [--lean-startup] [--no-compact-window]  Wire Claude Code, Cursor, Windsurf, Gemini, Codex, Grok\n  atex uninstall                      Remove the wiring; knowledge bases stay\n  atex doctor                         Check the wiring\n  atex replay [projects_dir]          Model what each setting would have saved on your own Claude Code sessions\n  atex run \"<task>\" [--cut <tokens>] [--parts <n>] [--check \"<command>\"] [--allow-all] [-- <claude flags>]  Run a task in Claude Code in small parts, cutting context between them; --check runs your test command after every edit\n  atex stats [--atex-dir <dir>]       Print knowledge base statistics\n  atex bench <questions.tsv>          Measure answer recall and output size vs whole-file reads\n  atex update [--check] [--off | --on]  Install the newest signed release (atex serve checks once a day unless --off)\n  atex --selftest                     Run end-to-end TexGrid & byte-page self-test\n");
 			flush_stdout();
 			return;
 		} else if a == "--selftest" || a == "selftest" {
@@ -4982,10 +5012,10 @@ fn main() {
 			exit(run_update(av, i + 1));
 		} else if cmd.len == 0 && (a == "release-key" || a == "release-sign") {
 			exit(run_release(av, i));
-		} else if cmd.len == 0 && (a == "serve" || a == "init" || a == "install" || a == "stats" || a == "bench" || a == "hook" || a == "replay" || a == "doctor" || a == "uninstall" || a == "compact") {
+		} else if cmd.len == 0 && (a == "serve" || a == "init" || a == "install" || a == "stats" || a == "bench" || a == "hook" || a == "replay" || a == "doctor" || a == "uninstall" || a == "compact" || a == "forget") {
 			cmd.append(a);
 			i += 1;
-		} else if (cmd == "init" || cmd == "bench" || cmd == "hook" || cmd == "replay") && proj.len == 0 && a[0] != '-' {
+		} else if (cmd == "init" || cmd == "bench" || cmd == "hook" || cmd == "replay" || cmd == "forget") && proj.len == 0 && a[0] != '-' {
 			proj.append(a);
 			i += 1;
 		} else if cmd.len == 0 && a.len > 0 && a[0] != '-' {
@@ -5012,6 +5042,16 @@ fn main() {
 	if !load_kb(dir[..]) {
 		write_stderr("[atex serve] ERROR: failed to load or create index.json\n");
 		exit(1);
+	}
+	if cmd == "forget" {
+		if proj.len == 0 { write_stderr("usage: atex forget <key> [--atex-dir <dir>]\n"); exit(2); }
+		if !kb_begin() { write_stderr("[atex forget] knowledge base is busy or read-only\n"); exit(1); }
+		let fk = forget_kb_entry(proj[..]);
+		kb_unlock();
+		if fk.len == 0 { write_stderr(str("[atex forget] not found: ", proj, "\n")[..]); exit(1); }
+		write_stdout(str("forgot ", fk, "\n")[..]);
+		flush_stdout();
+		return;
 	}
 	if cmd == "compact" { run_compact(prune_sess); return; }
 	if cmd == "bench" { run_bench(proj[..]); return; }
@@ -5048,7 +5088,7 @@ fn main() {
 			var out byte[>..] = [];
 			out.append("{\"jsonrpc\":\"2.0\",");
 			write_id(out, d, id_node);
-			out.append(",\"result\":{\"tools\":[{\"name\":\"atex_search\",\"description\":\"Keyword search over the local atex knowledge base. Returns each matching key with a line range, the best-matching lines, and an also: list of every other matching line number. A footer enumerates all remaining matching keys; pass page=N for the next set. exact=true scans all stored text for a literal case-insensitive string and returns key:line rows. Try it before reading whole files.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search keywords\"},\"k\":{\"type\":\"integer\",\"default\":3},\"max_chars\":{\"type\":\"integer\",\"default\":600},\"page\":{\"type\":\"integer\",\"default\":1},\"exact\":{\"type\":\"boolean\",\"default\":false}},\"required\":[\"query\"]}},{\"name\":\"atex_where\",\"description\":\"Find which files hold something. Call this before reading whole files: it returns ranked file keys with matching line numbers and one best line each, always current with the files on disk. Follow up with atex_recall(key, query) for just the matching lines in one file.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\",\"default\":3},\"path\":{\"type\":\"string\",\"description\":\"Only files under this folder\"}},\"required\":[\"query\"]}},{\"name\":\"atex_recall\",\"description\":\"Exact-key lookup in the atex knowledge base. Returns the stored text, or the line range given by lines=a-b (as shown by atex_search). Truncated output names the exact remaining line range.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"max_chars\":{\"type\":\"integer\",\"default\":2400},\"lines\":{\"type\":\"string\",\"description\":\"Line range a-b\"},\"query\":{\"type\":\"string\",\"description\":\"Return only the lines in this entry that match\"}},\"required\":[\"key\"]}},{\"name\":\"atex_remember\",\"description\":\"Persist a learned fact to the atex knowledge base under namespace manual::.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"key\",\"text\"]}},{\"name\":\"atex_list_keys\",\"description\":\"List keys in the atex KB matching a prefix.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\",\"default\":\"\"},\"max\":{\"type\":\"integer\",\"default\":50}}}},{\"name\":\"atex_stats\",\"description\":\"Get atex KB statistics and unbiased context tracker report path for the current conversation.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}\n");
+			out.append(",\"result\":{\"tools\":[{\"name\":\"atex_search\",\"description\":\"Keyword search over the local atex knowledge base. Returns each matching key with a line range, the best-matching lines, and an also: list of every other matching line number. A footer enumerates all remaining matching keys; pass page=N for the next set. exact=true scans all stored text for a literal case-insensitive string and returns key:line rows. Try it before reading whole files.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search keywords\"},\"k\":{\"type\":\"integer\",\"default\":3},\"max_chars\":{\"type\":\"integer\",\"default\":600},\"page\":{\"type\":\"integer\",\"default\":1},\"exact\":{\"type\":\"boolean\",\"default\":false}},\"required\":[\"query\"]}},{\"name\":\"atex_where\",\"description\":\"Find which files hold something. Call this before reading whole files: it returns ranked file keys with matching line numbers and one best line each, always current with the files on disk. Follow up with atex_recall(key, query) for just the matching lines in one file.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\",\"default\":3},\"path\":{\"type\":\"string\",\"description\":\"Only files under this folder\"}},\"required\":[\"query\"]}},{\"name\":\"atex_recall\",\"description\":\"Exact-key lookup in the atex knowledge base. Returns the stored text, or the line range given by lines=a-b (as shown by atex_search). Truncated output names the exact remaining line range.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"max_chars\":{\"type\":\"integer\",\"default\":2400},\"lines\":{\"type\":\"string\",\"description\":\"Line range a-b\"},\"query\":{\"type\":\"string\",\"description\":\"Return only the lines in this entry that match\"}},\"required\":[\"key\"]}},{\"name\":\"atex_remember\",\"description\":\"Persist a learned fact to the atex knowledge base under namespace manual::.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"key\",\"text\"]}},{\"name\":\"atex_forget\",\"description\":\"Delete an entry from the atex knowledge base by key.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}},\"required\":[\"key\"]}},{\"name\":\"atex_list_keys\",\"description\":\"List keys in the atex KB matching a prefix.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\",\"default\":\"\"},\"max\":{\"type\":\"integer\",\"default\":50}}}},{\"name\":\"atex_stats\",\"description\":\"Get atex KB statistics and unbiased context tracker report path for the current conversation.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}\n");
 			write_stdout(out[..]);
 			flush_stdout();
 		} else if m == "ping" {
@@ -5081,9 +5121,10 @@ fn main() {
 			} else if tname == "atex_search" {
 				let q, _ = json::as_string(d, json::member(d, args_node, "query"));
 				let kv, okk = json::as_i64(d, json::member(d, args_node, "k"));
-				let mv, okm = json::as_i64(d, json::member(d, args_node, "max_chars"));
+				let mv, okm = json::as_i64(d, json::member(d, args_node, "max"));
+				let mc2, okm2 = json::as_i64(d, json::member(d, args_node, "max_chars"));
 				let k = if okk { kv } else { DEF_K };
-				let mc = if okm { mv } else { DEF_MC };
+				let mc = if okm2 { mc2 } else if okm { mv } else { DEF_MC };
 				let pv, okp = json::as_i64(d, json::member(d, args_node, "page"));
 				let xv, okx = json::as_bool(d, json::member(d, args_node, "exact"));
 				let pg = if okp { pv } else { 1 };
@@ -5154,6 +5195,19 @@ fn main() {
 					save_kb_entry(fk[..], txt);
 					kb_unlock();
 					if WRITE_OK { send_ok_text(d, id_node, str("remembered as ", fk, " (", txt.len, " bytes)")[..], false); }
+					else { send_err(d, id_node, -32000, "could not write to the knowledge base directory"); }
+				}
+			} else if tname == "atex_forget" {
+				let skey, okk = json::as_string(d, json::member(d, args_node, "key"));
+				if !okk || !valid_key(skey) {
+					send_err(d, id_node, -32602, "tool atex_forget invalid input");
+				} else if !kb_begin() {
+					send_err(d, id_node, -32000, "knowledge base is busy or read-only; nothing was deleted");
+				} else {
+					let fk = forget_kb_entry(skey);
+					kb_unlock();
+					if fk.len == 0 { send_ok_text(d, id_node, "(not found)", true); }
+					else if WRITE_OK { send_ok_text(d, id_node, str("forgot ", fk)[..], false); }
 					else { send_err(d, id_node, -32000, "could not write to the knowledge base directory"); }
 				}
 			} else if tname == "atex_list_keys" {
