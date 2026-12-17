@@ -1,8 +1,8 @@
-# Amnitex (atex): save context and tokens in Claude Code, Cursor and other AI coding assistants
+# Amnitex (atex)
 
-**Amnitex keeps your AI coding assistant's context small.** Five progressive context gears tighten `Bash`, `Read`, `Grep`, `Glob`, `Agent`, web and `mcp__*` outputs as live context climbs, JIT multi-repo indexing answers high-context searches directly from TexGrid with code snippets, cross-tool deduplication blocks unchanged re-reads across `Read` and shell `cat`/`head`/`sed`, and `--lean-startup` trims cloud-synced skill bloat. Replayed over 20 long Claude Code sessions (`37,242` calls), the full v0.4.9 stack saves **37.5%** of input tokens (**24.5%** with **40.5% fewer compactions** on the default `290K` window, and **50.5%** with `/clear +80K` handoff; [how that was measured](#what-it-saves-in-real-sessions); `atex replay` shows your own numbers).
+Keep project context across coding sessions. Amnitex indexes your repositories locally and recalls the lines your assistant needs. In a [replay of 20 Claude Code sessions](#what-it-saves-in-real-sessions), the default 290K window used 24.5% fewer input tokens and triggered 40.5% fewer compactions.
 
-Free, local and MIT-licensed, with no cloud and no embeddings. Works with **Claude Code**, **Claude Desktop**, **Cursor**, **Windsurf**, **Gemini CLI**, **OpenAI Codex** and **Grok Build** on **Windows, macOS and Linux**. Website: [amni-scient.com/amnitex](https://amni-scient.com/amnitex).
+Works on Windows, macOS and Linux with Claude Code, Claude Desktop, Cursor, Windsurf, Gemini CLI, OpenAI Codex and Grok Build. [Amnitex](https://amni-scient.com/amnitex) is free under the MIT license.
 
 ## Install
 
@@ -63,7 +63,7 @@ Every AI coding assistant either forgets your project at session boundaries or r
 3. **Cross-Tool Read Slicing & Deduplication:** Whole-file `Read` calls are sliced from Gear 0 with a symbol outline and exact line numbers while keeping `Edit` state valid. `Read` and compound shell reads (`cd dir && cat`, `head`, `sed -n`) share one content-hashed `atex-seen.tsv` table so unchanged re-reads are denied immediately, unsliced `cat` is rewritten to `sed -n` + outline, and edits invalidate the hash automatically.
 4. **Per-Session Turn Store (`sess::*`) & Lean Startup:** Saves every completed turn word for word, restores `latest_state` (with touched file line counts) and standing rules (`manual::rules`) across `/clear` and compaction, and optionally trims ~15K startup tokens/call via `atex install --lean-startup`.
 
-## Numbers
+## Benchmarks
 
 ### What it saves in real sessions
 
@@ -84,6 +84,9 @@ On 20 long Claude Code sessions (`37,242` requests, `6,606M` logged input tokens
 - **This is a model, not a live run.** Run `atex replay` to see your own numbers. Heldout lookup accuracy (`atex bench bench/lookup_heldout.tsv`) is measured live: `10/10` exact hits in `8,579` chars vs. `374,623` chars for whole-file reads (`97.7%` smaller), and `201/201` unit and hook checks pass.
 - **Cost** counts input only and uses Anthropic prompt-cache ratios: cache reads at `0.05×`, cache writes at `1.25×` (5m) or `2×` (1h), and an `8K`-token compaction summary at `5×` per compaction. Subscription limits are not published, so your limit may move differently.
 - **Why `290K` beats `550K`:** Letting dead turns accumulate to `500K+` across 24-call chains inflates cache reads (`−74.2%` input). Tuning the 1M-model default window to `290,000` (`~257K` trigger) cuts compactions `444 -> 264` (`−40.5%`) while still saving `24.5%` input and `24.2%` cost automatically.
+
+<details>
+<summary>Request counts and context window tests</summary>
 
 ### Fewer replies
 
@@ -116,8 +119,10 @@ Claude Code's price table charges a Claude Haiku 5.5 request five times the base
 Each row is the mean of its runs on Claude Code 2.1.322, except the largest request, which is the largest in any run. Compaction requests are counted. Price fell by 70% and input by 44%, with about the same number of replies. The runs with the smaller window compacted one to three times each and took 317 seconds on average, against 307.
 
 - **The window follows the model.** It also applies when Claude Haiku 5.5 runs as a subagent of another model.
-- **One reply can still cross the line** when it brings in more than about 33K tokens of tool output at once.
+- Allow headroom for large tool replies. A single reply above roughly 33K tokens can trigger compaction.
 - **A task that needs more than about 67K tokens in view at once keeps compacting.** Give that session a larger window with `/autocompact`. `atex install` keeps a window you set yourself.
+
+</details>
 
 ### Conversation store
 
@@ -126,6 +131,9 @@ Reproducible via `./bench_conv_lut_bin` (`bench_conv_lut.gold`, 200 simulated tu
 - **200-turn ingest time:** `2.28 ms` total
 - **Single-query `TexGrid` lookup:** `1.66 µs`
 - **Exact fact recall at turn 200:** `20/20` (each query shares a keyword with its fact)
+
+<details>
+<summary>Indexing, recall tests and tuning</summary>
 
 ### Nonce texture LUT (v0.3.3)
 
@@ -159,6 +167,8 @@ Results stay current. Folders registered with `atex init <folder>` are checked o
 | Held-out set (10) | 21,845 | 371,443 | 94% |
 
 Measured with `atex bench <questions.tsv>`, which runs lookups with known answers and no live agent. Counts include a 41-line read at the right spot when the answer has not appeared yet. Results: [`bench/tier_tuning_results.json`](bench/tier_tuning_results.json), [`bench/tier_heldout_results.json`](bench/tier_heldout_results.json).
+
+</details>
 
 ### Claude Code hooks and settings
 
@@ -232,6 +242,9 @@ Server-side validation: `atex_remember` keys must match `^[a-zA-Z0-9_\-./:(),'�
 
 Several servers and hooks can share one knowledge base. Each write takes a short lock (`write.lock` in the KB folder) and picks up other writers' changes first, so facts are not lost when sessions write at the same moment. A lock left by a crashed process is cleared after 30 seconds. If a write cannot get the lock within 40 seconds, or the folder is read-only, `atex_remember` returns an error instead of reporting success.
 
+<details>
+<summary>Storage format and benchmark reproduction</summary>
+
 ## Storage format
 
 Pages only grow for now: each changed file is stored again as a new copy, and the space used by the old copy is not reclaimed. To turn on automatic refresh for a knowledge base made before v0.3.6, run `atex init <folder>` once. Your home folder is never registered, so run it on a project folder.
@@ -255,6 +268,8 @@ HC_LIB=.helium/hc/lib .helium/build/hc build tests/atex_test.amni -o ./atex-test
 ./atex-bin bench bench/lookup_heldout.tsv --atex-dir ./kb   # lookup numbers above
 ./atex-bin replay                                           # your own Claude Code sessions
 ```
+
+</details>
 
 ## Paper
 
