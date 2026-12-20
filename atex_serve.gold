@@ -15,6 +15,12 @@ struct Hit { id int, score int, conf int }
 var ADIR byte[>..];
 var PAGES Page[>..];
 var PDATA byte[>..][>..];
+var PUSE int[>..];
+var PDIRTY bool[>..];
+var PTICK = 0;
+var PLOADED = 0;
+var PCAP = -1;
+var IDXRAW byte[>..];
 var ENTRIES Entry[>..];
 var KIDX dictionary<uint, int>;
 var KARENA byte[>..];
@@ -26,7 +32,7 @@ var VOFF int[>..];
 var LASTID int[>..];
 var PAIRS int[>..];
 var OFFS int[>..];
-var PST int[>..];
+var PST u32[>..];
 var TEX_W = 4096;
 var LAST_SIG = 0 as uint;
 var WRITE_OK = true;
@@ -98,10 +104,33 @@ fn ensure_page_loaded(p int) {
 	while PDATA.len <= p {
 		var empty byte[>..] = [];
 		PDATA.push(copy(empty));
+		PUSE.push(0);
+		PDIRTY.push(false);
 	}
 	if PDATA[p].len == 0 && p < PAGES.len {
 		let path = str(ADIR, "/pages/", PAGES[p].fname);
 		read_file(path, PDATA[p]);
+	}
+	PTICK += 1;
+	PLOADED += if PDATA[p].len > 0 && PUSE[p] == 0 { 1 } else { 0 };
+	PUSE[p] = if PDATA[p].len > 0 { PTICK } else { 0 };
+}
+fn pages_reset() {
+	PDATA.clear();
+	PUSE.clear();
+	PDIRTY.clear();
+	PLOADED = 0;
+}
+fn trim_pages() {
+	if PCAP < 0 { PCAP = max(7, env_int("ATEX_PAGE_CACHE", 77)); }
+	while PLOADED > PCAP {
+		var v = -1;
+		for q in 0..PUSE.len { if PUSE[q] > 0 && !PDIRTY[q] && (v < 0 || PUSE[q] < PUSE[v]) { v = q; } }
+		if v < 0 { return; }
+		var empty byte[>..] = [];
+		PDATA[v] = copy(empty);
+		PUSE[v] = 0;
+		PLOADED -= 1;
 	}
 }
 fn entry_text(id int) const byte[:] {
@@ -148,37 +177,36 @@ fn nonce_add(w const byte[:]) int {
 	insert(VOCAB, h, n);
 	n
 }
-fn post_raw(w const byte[:], id int) {
+fn post_raw(w const byte[:], id int, pr int[>..]&) {
 	if w.len < 2 || is_stop(w) { return; }
 	let n = nonce_add(w);
-	if LASTID[n] != id { LASTID[n] = id; PAIRS.push(n); PAIRS.push(id); }
+	if LASTID[n] != id { LASTID[n] = id; pr.push(n); pr.push(id); }
 }
-fn post_word(w const byte[:], id int) {
-	if is_plural(w) { post_raw(w[..w.len - 1], id); }
-	post_raw(w, id);
+fn post_word(w const byte[:], id int, pr int[>..]&) {
+	if is_plural(w) { post_raw(w[..w.len - 1], id, pr); }
+	post_raw(w, id, pr);
 	let sb = stem_base(w);
-	if sb != w && sb.len >= 3 { post_raw(sb, id); }
+	if sb != w && sb.len >= 3 { post_raw(sb, id, pr); }
 }
 fn postings(n int, out int[>..]&) {
 	if n < 0 { return; }
-	if n + 1 < OFFS.len { for j in OFFS[n]..OFFS[n + 1] { out.push(PST[j]); } }
+	if n + 1 < OFFS.len { for j in OFFS[n]..OFFS[n + 1] { out.push(PST[j] as int); } }
 	var j = 0;
 	while j + 1 < PAIRS.len { if PAIRS[j] == n { out.push(PAIRS[j + 1]); } j += 2; }
 }
-fn finalize_lut() {
+fn finalize_lut(pr int[>..]&) {
 	let nv = VOFF.len;
 	OFFS.clear();
 	OFFS.resize(nv + 1, 0);
 	var j = 0;
-	while j + 1 < PAIRS.len { OFFS[PAIRS[j] + 1] += 1; j += 2; }
+	while j + 1 < pr.len { OFFS[pr[j] + 1] += 1; j += 2; }
 	for n in 0..nv { OFFS[n + 1] += OFFS[n]; }
 	PST.clear();
-	PST.resize(OFFS[nv], 0);
+	PST.resize(OFFS[nv], 0 as u32);
 	var cur int[>..] = [];
 	cur.append(OFFS[..nv]);
 	j = 0;
-	while j + 1 < PAIRS.len { let n = PAIRS[j]; PST[cur[n]] = PAIRS[j + 1]; cur[n] += 1; j += 2; }
-	PAIRS.clear();
+	while j + 1 < pr.len { let n = pr[j]; PST[cur[n]] = pr[j + 1] as u32; cur[n] += 1; j += 2; }
 }
 fn word_at(n int) const byte[:] {
 	let e = if n + 1 < VOFF.len { VOFF[n + 1] } else { VARENA.len };
@@ -187,7 +215,7 @@ fn word_at(n int) const byte[:] {
 fn is_camel_split(s const byte[:], k int, end int) bool {
 	k > 0 && ((is_lower(s[k - 1]) && is_upper(s[k])) || (is_upper(s[k - 1]) && is_upper(s[k]) && k + 1 < end && is_lower(s[k + 1])))
 }
-fn index_text(s const byte[:], id int) {
+fn index_text(s const byte[:], id int, pr int[>..]&) {
 	var i = 0;
 	var w byte[..128] = [];
 	var sub byte[..128] = [];
@@ -205,27 +233,27 @@ fn index_text(s const byte[:], id int) {
 					if lc == '_' || lc == '-' || lc == '.' || (k > a && is_camel_split(s[a..lim], k - a, lim - a)) { has_part = true; }
 					w.push(lc);
 				}
-				post_word(w[..], id);
+				post_word(w[..], id, pr);
 				if has_part {
 					sub.clear();
 					for k in a..lim {
 						let c = s[k];
 						let lc = lower(c);
-						if lc == '_' || lc == '-' || lc == '.' { post_word(sub[..], id); sub.clear(); }
+						if lc == '_' || lc == '-' || lc == '.' { post_word(sub[..], id, pr); sub.clear(); }
 						else {
-							if k > a && is_camel_split(s[a..lim], k - a, lim - a) { post_word(sub[..], id); sub.clear(); }
+							if k > a && is_camel_split(s[a..lim], k - a, lim - a) { post_word(sub[..], id, pr); sub.clear(); }
 							sub.push(lc);
 						}
 					}
-					post_word(sub[..], id);
+					post_word(sub[..], id, pr);
 				}
 			}
 		} else { i += 1; }
 	}
 }
-fn grid_insert(id int, key const byte[:], text const byte[:]) {
-	index_text(key, id);
-	index_text(text, id);
+fn grid_insert(id int, key const byte[:], text const byte[:], pr int[>..]&) {
+	index_text(key, id, pr);
+	index_text(text, id, pr);
 }
 fn put_u32(out byte[>..]&, v int) {
 	out.push((v & 255) as byte);
@@ -257,7 +285,7 @@ fn save_tex() {
 	out.append(kb_sig()[..]);
 	for n in 0..nv { let w = word_at(n); out.push((w.len & 255) as byte); out.append(w); }
 	for n in 0..nv + 1 { put_u32(out, OFFS[n]); }
-	for v in PST { put_u32(out, v); }
+	for v in PST { put_u32(out, v as int); }
 	for k in texels..th * TEX_W { put_u32(out, 0); }
 	write_file_atomic(str(ADIR, "/index.tex"), out[..]);
 }
@@ -290,16 +318,17 @@ fn load_tex() bool {
 	OFFS.resize(nv + 1, 0);
 	for n in 0..nv + 1 { OFFS[n] = get_u32(b, o + n * 4); }
 	if OFFS[nv] != np { return false; }
-	PST.resize(np, 0);
-	for j in 0..np { PST[j] = get_u32(b, pb + j * 4); }
+	PST.resize(np, 0 as u32);
+	for j in 0..np { PST[j] = get_u32(b, pb + j * 4) as u32; }
 	true
 }
 fn build_grid() {
 	reset_lut();
 	if !load_tex() {
 		reset_lut();
-		for i in 0..ENTRIES.len { if ENTRIES[i].len > 0 { grid_insert(i, ekey(i), entry_text(i)); } }
-		finalize_lut();
+		var pairs int[>..] = [];
+		for i in 0..ENTRIES.len { if ENTRIES[i].len > 0 { trim_pages(); grid_insert(i, ekey(i), entry_text(i), pairs); } }
+		finalize_lut(pairs);
 		if kb_lock(0) { save_tex(); kb_unlock(); }
 	}
 	HY_BUILT = false;
@@ -726,11 +755,12 @@ fn ensure_kb_dirs(dir const byte[:]) {
 fn load_kb(dir const byte[:]) bool {
 	if ADIR[..] != dir { ADIR.clear(); ADIR.append(dir); }
 	let idx_path = str(ADIR, "/index.json");
-	var raw byte[>..] = [];
+	IDXRAW.clear();
+	let raw .= IDXRAW;
 	if !read_file(idx_path, raw) {
 		ensure_kb_dirs(dir);
 		PAGES.clear();
-		PDATA.clear();
+		pages_reset();
 		ENTRIES.clear();
 		clear(KIDX);
 		KARENA.clear();
@@ -750,7 +780,7 @@ fn load_kb(dir const byte[:]) bool {
 	LAST_SIG = hash(raw[..]);
 	var r = json::reader(raw[..]);
 	PAGES.clear();
-	PDATA.clear();
+	pages_reset();
 	ENTRIES.clear();
 	clear(KIDX);
 	KARENA.clear();
@@ -876,8 +906,8 @@ fn kb_beat() {
 	}
 }
 fn kb_refresh() bool {
-	var raw byte[>..] = [];
-	if !read_file(str(ADIR, "/index.json"), raw) || hash(raw[..]) == LAST_SIG { return true; }
+	IDXRAW.clear();
+	if !read_file(str(ADIR, "/index.json"), IDXRAW) || hash(IDXRAW[..]) == LAST_SIG { return true; }
 	let d = str(ADIR);
 	load_kb(d[..])
 }
@@ -895,7 +925,7 @@ fn kb_begin() bool {
 	true
 }
 fn write_page(p int) {
-	if !write_file_atomic(str(ADIR, "/pages/", PAGES[p].fname), PDATA[p][..]) { WRITE_OK = false; }
+	if write_file_atomic(str(ADIR, "/pages/", PAGES[p].fname), PDATA[p][..]) { PDIRTY[p] = false; } else { WRITE_OK = false; }
 }
 fn put_kb_entry_mem(full_key const byte[:], text const byte[:], src_b int, write_pg bool) {
 	kb_beat();
@@ -921,7 +951,7 @@ fn put_kb_entry_mem(full_key const byte[:], text const byte[:], src_b int, write
 	let off = PAGES[p].used;
 	for i in 0..text.len { PDATA[p][off + i] = text[i]; }
 	PAGES[p].used += text.len;
-	if write_pg { write_page(p); }
+	if write_pg { write_page(p); } else { PDIRTY[p] = true; }
 	let sb = if src_b > 0 { src_b } else { text.len };
 	if (kfind(full_key) >= 0) {
 		let id = kfind(full_key);
@@ -936,7 +966,7 @@ fn put_kb_entry_mem(full_key const byte[:], text const byte[:], src_b int, write
 		KARENA.append(full_key);
 		ENTRIES.push(Entry { koff: ko, klen: full_key.len, page: p, off: off, len: text.len, src_bytes: sb, mt: 0 });
 		kadd(id);
-		if GBUILT { grid_insert(id, full_key, text); }
+		if GBUILT { grid_insert(id, full_key, text, PAIRS); }
 	}
 }
 fn save_kb_entry(full_key const byte[:], text const byte[:]) {
@@ -2817,7 +2847,7 @@ fn compact_kb_mem(prune_sess bool) {
 		mts.push(ENTRIES[i].mt);
 	}
 	PAGES.clear();
-	PDATA.clear();
+	pages_reset();
 	ENTRIES.clear();
 	clear(KIDX);
 	KARENA.clear();
@@ -3745,6 +3775,7 @@ fn exact_text(q const byte[:], k int, mc int, page int) byte[>..] {
 	for id in 0..ENTRIES.len { hit_ent.push(false); }
 	for pass in 0..2 {
 		for id in 0..ENTRIES.len {
+			trim_pages();
 			if is_section(id) { continue; }
 			let txt = entry_text(id);
 			var a = 0;
@@ -4990,7 +5021,6 @@ fn shell_opt_num(cmd const byte[:], flag const byte[:], raw const byte[:], minv 
 	slot = n;
 	return true;
 }
-// The MCP server is loaded when a session starts, so these commands are the same tools from the shell.
 fn run_shell_tool(av const byte[>..][:], at int, dir0 const byte[:]) int {
 	let cmd = av[at];
 	var kb byte[>..] = [];
@@ -5456,6 +5486,7 @@ fn main() {
 		} else if id_node >= 0 {
 			send_err(d, id_node, -32601, str("unknown method: ", m)[..]);
 		}
+		trim_pages();
 		line.clear();
 	}
 }

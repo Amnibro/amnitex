@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- `atex serve` memory stays bounded. Knowledge-base pages live in a 77-page cache (`ATEX_PAGE_CACHE` sets the count), a full index rebuild releases its posting buffer when it ends, `index.json` reloads reuse one buffer, and postings are stored as 32-bit ids. On a 1.2 GB knowledge base a long-running server now holds about 360 MB through repeated reloads. It used to reach 2 GB and add about 29 MB for every write by another session.
+
 ### Added
 
 - `atex search`, `atex where`, `atex recall`, `atex remember`, and `atex keys` run the knowledge-base tools from the shell. A session that installed atex in the middle of a run can search, recall, and save before the next session loads the MCP server. The text matches the MCP tools. `atex doctor` and `atex install` print the commands.
