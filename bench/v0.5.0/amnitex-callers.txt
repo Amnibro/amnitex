@@ -1,0 +1,11 @@
+project::atex_serve.amni
+snippet L677 <- rank@556 search_text@4189
+scan_lines L594 <- snippet@682 where_text@3957 query_evidence@4070
+query_terms L429 <- grid_query@583 where_text@3915 query_evidence@4062 search_text@4149
+matching_lines L646 <- where_text@3968 query_evidence@4072
+weigh_term L494 <- rank@519 query_evidence@4066 hy_rank@6219
+kb_refresh L980 <- kb_begin@993 run_shell_tool@5618 main@5850
+kb_begin L987 <- jit_repo@1267 kb_sweep@1334 run_init@1340 run_selftest@2847 run_compact@2970 hook_stop@2984 run_save@5015 run_shell_tool@5692 main@5787 main@5932 main@5945
+save_kb_entry L1043 <- run_selftest@2813 run_selftest@2816 save_turn@3096 save_turn@3097 save_turn@3123 save_turn@3127 note_session@3143 run_save@5016 run_shell_tool@5694 main@5936
+search_text L4147 <- run_selftest@2817 run_selftest@2817 run_bench@4397 run_shell_tool@5622 main@5872
+file_query_text L4041 <- atex_grep_hit@2275 run_selftest@2852 caller_lookup@3889 caller_lookup@3894 run_bench@4425 run_shell_tool@5646 main@5885

@@ -1,0 +1,11 @@
+project::gold.amni
+translate L777 <- build@942 build@943
+repair L795 <- build@1000
+fit_local L506 <- ask_local@552
+ask_local L549 <- ask@581
+lock_load L815 <- build@890 cmd_vault_seed@1533
+lock_save L835 <- build@970
+build L880 <- cmd_port@1089 main@1574
+check L678 <- build@960
+assemble L628 <- build@957
+sync_fix L1315 <- sync_one@1352

@@ -1,10 +1,16 @@
-# Amnitex (atex)
+[![AmniTex v0.5.0. Keep the context. Cut the tokens. In a caller lookup test across 20 functions, AmniTex returned all 63 call sites in 608 reply tokens, down from 2,097.](docs/lookup-v05.png)](https://amni-scient.com/amnitex)
 
-Keep project context across coding sessions. Amnitex indexes your repositories locally and recalls the lines your assistant needs. In a [replay of 20 Claude Code sessions](#what-it-saves-in-real-sessions), the default 290K window used 24.5% fewer input tokens and triggered 40.5% fewer compactions.
+# AmniTex
 
-Works on Windows, macOS and Linux with Claude Code, Claude Desktop, Cursor, Windsurf, Gemini CLI, OpenAI Codex and Grok Build. [Amnitex](https://amni-scient.com/amnitex) is free under the MIT license.
+**Local memory for AI coding assistants.** AmniTex indexes your project, finds the lines you need and remembers where you left off. Free and open source under the MIT license.
+
+[Install](#install) · [Explore the results](https://amni-scient.com/amnitex#benchmarks) · [Check the data](bench/results.md) · [Try a lookup](#hybrid-lookup)
+
+Works with Claude Code, Codex, Cursor, Gemini CLI, Grok Build, Windsurf and Claude Desktop on macOS, Linux and Windows.
 
 ## Install
+
+Run the command from your project folder. The installer indexes that folder and configures the supported apps it finds, including Claude Code hooks and context settings.
 
 **macOS and Linux**
 
@@ -12,11 +18,16 @@ Works on Windows, macOS and Linux with Claude Code, Claude Desktop, Cursor, Wind
 curl -fsSL https://github.com/Amnibro/amnitex/releases/latest/download/install.sh | sh
 ```
 
-**Windows** (PowerShell; no WSL, compiler or administrator rights needed)
+**Windows PowerShell**
 
 ```powershell
 irm https://github.com/Amnibro/amnitex/releases/latest/download/install.ps1 | iex
 ```
+
+Restart your assistant and run `atex doctor` to check the setup. Use `atex update` to upgrade or `atex uninstall` to disconnect your apps and keep the local index.
+
+<details>
+<summary>Installation details, settings and automatic updates</summary>
 
 The installer puts the native `atex` binary in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows) and adds that folder to your PATH. It then runs the self-test, indexes the current folder into `~/.atex`, and wires every AI app it finds. Nothing is compiled on your machine: Linux x64, macOS (Apple Silicon and Intel) and Windows x64 get a prebuilt binary, and Windows on ARM runs the x64 one. Other systems build it with `cc`. The same installers are also served from `https://amni-scient.com/atex-install.sh` and `https://amni-scient.com/atex-install.ps1`.
 
@@ -27,6 +38,8 @@ The installer also wires six hooks into Claude Code (`SessionStart`, `PreToolUse
 On Windows, the MCP server, the Claude Code hooks and Claude Desktop all work natively. Cursor gets the MCP server and its rule but not its hooks, which run a shell script. `atex run` and the self-test's check with several processes need a POSIX shell and use Git Bash, which Claude Code on Windows already requires; without it the self-test skips that check.
 
 Under the hood it is written in [Gold](https://github.com/Amnibro/gold) and compiled to native [Helium](https://github.com/Amnibro/helium), with exact-match lookup through an RGBA texture LUT (`index.tex`): a 15 MB knowledge base loads in 22 ms.
+
+</details>
 
 ### Install via AI Marketplaces
 
@@ -55,15 +68,33 @@ Under the hood it is written in [Gold](https://github.com/Amnibro/gold) and comp
 
 ## What it does
 
-Every AI coding assistant either forgets your project at session boundaries or re-reads the entire growing conversation history on every turn ($O(N^2)$ cumulative token burn), eventually triggering lossy summary compaction that drops exact ports, hashes, and rules.
+Before changing a function, ask your assistant **“Who calls `translate`?”** In our [Gold example](bench/v0.5.0/gold-callers.txt), AmniTex answers in one line.
 
-`atex` targets both problems with a single native Helium binary (`atex_serve.gold` $\rightarrow$ `atex`):
+```text
+translate L777 <- build@942 build@943
+```
+
+`translate` starts on line 777. `build` calls it on lines 942 and 943. You can open just those lines in the generated Helium file. [Caller lookup](#hybrid-lookup) covers direct calls within a file. For other languages, use project search and exact line recall.
+
+<details>
+<summary>How the index, Claude Code hooks and session memory work</summary>
+
 1. **5 Progressive Context Gears (`ctx_gear`):** Reads live transcript usage incrementally and tightens output budgets across Gears 0–4 (`1400 -> 800 -> 450 -> 280 -> 190` bytes) for `Bash`, `Read`, `Grep`, `Glob`, `Agent`, `WebFetch`, `WebSearch` and third-party `mcp__*` tools, saving every full output to disk with a pointer.
 2. **JIT Multi-Repo `TexGrid` Index + Lossless Byte-Pages:** Automatically indexes active git repositories on `SessionStart` and high-context reads/searches under `project::<repo>/<path>` in 1 MiB `ATEXKB01` byte-pages indexed by a 64-bit FNV-1a 2D spatial texture grid (`TexGrid`). At Gear 3+, plain `Grep` and exploratory `rg`/`grep` calls are answered directly from the index with definition snippets (bypass anytime with `offset=1` or `| cat`).
 3. **Cross-Tool Read Slicing & Deduplication:** Whole-file `Read` calls are sliced from Gear 0 with a symbol outline and exact line numbers while keeping `Edit` state valid. `Read` and compound shell reads (`cd dir && cat`, `head`, `sed -n`) share one content-hashed `atex-seen.tsv` table so unchanged re-reads are denied immediately, unsliced `cat` is rewritten to `sed -n` + outline, and edits invalidate the hash automatically.
 4. **Per-Session Turn Store (`sess::*`) & Lean Startup:** Saves every completed turn word for word, restores `latest_state` (with touched file line counts) and standing rules (`manual::rules`) across `/clear` and compaction, and optionally trims ~15K startup tokens/call via `atex install --lean-startup`.
 
+</details>
+
 ## Benchmarks
+
+| Task | Before | With AmniTex | Result |
+| --- | ---: | ---: | --- |
+| Find callers of 20 functions in two Helium files | 2,097 tokens in matching lines | 608 tokens in caller lists | **71% fewer** with all 63 call sites |
+| Answer 32 project questions, including fallback reads | 18,594 tokens with hybrid ranking off | 17,771 tokens with local Sphere concepts | **4.4% fewer** and one more hit before fallback |
+| Replay 20 long Claude Code sessions | 444 compactions | 264 modeled compactions | **40.5% fewer** with the 290K window |
+
+The first two tests count tool reply text in v0.5.0. Caller lists omit source expressions. The session replay models a separate workload. [See the samples, baselines and limitations](bench/results.md).
 
 ### What it saves in real sessions
 
