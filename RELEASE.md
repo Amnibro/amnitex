@@ -14,8 +14,8 @@ Everything runs on this machine. Do not use GitHub Actions or any other hosted b
    bash tests/update_test.sh .helium/build/hc .helium/hc/lib
    ```
 
-4. Run `bash build.sh` to produce `dist/`. It cross-compiles the macOS and Windows binaries with zig, so install zig first (`pip install ziglang` is enough, or set `ZIG`). Windows builds force in `win/compat.h`, which maps the POSIX calls in the Helium runtime onto Win32.
-5. Optional: check the Windows binary under Wine (`wine dist/atex-windows-x64.exe --selftest`). Without a POSIX shell the self-test skips its check with several processes.
+4. Use a Helium checkout at `631fc0cb92d50b29d4ebdd35de3305db67e72652` for `HELIUM` when running `bash build.sh`. The Windows compatibility header supplies functions also provided by newer runtimes. Build with Zig 0.15.2 and MCPB 2.1.2 to reproduce the 0.5.0 toolchain. The build writes the signed packages to `dist/`.
+5. Copy the SHA-256 digest of the new `dist/amnitex.mcpb` into `server.json` and check its download URL. Check the Windows binary under Wine when available (`wine dist/atex-windows-x64.exe --selftest`). Without a POSIX shell the self-test skips its check with several processes.
 6. Commit and push to `main`, then publish:
 
    ```bash

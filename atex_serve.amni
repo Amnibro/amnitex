@@ -3,6 +3,8 @@ import json;
 import dictionary;
 import crypto.hash;
 import crypto.c25519;
+import binary;
+import gfx.zlib;
 import math;
 struct Page { fname byte[..64], idx int, used int }
 struct Entry { koff int, klen int, page int, off int, len int, src_bytes int, mt int }
@@ -130,6 +132,7 @@ fn trim_pages() {
 }
 fn entry_text(id int) const byte[:] {
 	let e .= ENTRIES[id];
+	if e.page < 0 || e.page >= PAGES.len { return ""; }
 	ensure_page_loaded(e.page);
 	let d .= PDATA[e.page];
 	if e.off >= 0 && e.off + e.len <= d.len { d[e.off..e.off + e.len] } else { "" }
@@ -257,11 +260,31 @@ fn put_u32(out byte[>..]&, v int) {
 	out.push(((v >> 24) & 255) as byte);
 }
 fn get_u32(b const byte[:], o int) int { (b[o] as int) | ((b[o + 1] as int) << 8) | ((b[o + 2] as int) << 16) | ((b[o + 3] as int) << 24) }
-fn kb_sig() byte[>..] {
+fn grid_mix(a uint, b uint) uint { std_mulhi(a, b) ^ (a * b) }
+fn alternate_grid_id(b const byte[:]) uint {
+	let n = b.len;
+	let a = 0xa0751d5478bd542f as uint;
+	let c = 0xe7037ed1a0b428db as uint;
+	let k = 0x9e3779b97f4a7c15 as uint;
+	if n == 4 { let v = get_u32(b, 0) as uint; return grid_mix(v ^ a ^ ((n as uint) << 32), v ^ c); }
+	if n == 16 { return grid_mix(load_u64le(b, 0) ^ a, load_u64le(b, 8) ^ c ^ ((n as uint) * k)); }
+	var h = a;
+	var i = 0;
+	while i + 8 < n { h = grid_mix(h ^ load_u64le(b, i), c); i += 8; }
+	grid_mix(h ^ load_u64le(b, n - 8), k ^ (n as uint))
+}
+fn kb_sig(alt bool = false) byte[>..] {
 	var b byte[>..] = [];
 	put_u32(b, ENTRIES.len);
 	for e in ENTRIES { put_u32(b, e.page); put_u32(b, e.off); put_u32(b, e.len); }
-	let h = hash(b[..]);
+	var h = 0x2545f4914f6cdd1d as uint;
+	if alt { h = alternate_grid_id(b[..]); } else {
+		var i = 0;
+		while i + 8 <= b.len { h = hash_mix(h ^ load_u64le(b, i)) + 0x632be59bd9b4e019; i += 8; }
+		var tail = 0 as uint;
+		for k in b.len - i { tail = tail | (b[i + k] as uint) << (8 * k); }
+		h = hash_mix(h ^ tail ^ (b.len as uint) << 56);
+	}
 	var s byte[>..] = [];
 	for k in 0..8 { s.push(((h >> ((k * 8) as uint)) & 255) as byte); }
 	s
@@ -298,7 +321,7 @@ fn load_tex() bool {
 	if !read_file(str(ADIR, "/index.tex"), b) || b.len < 32 || b[..8] != "ATEXTEX2" { return false; }
 	let nv = get_u32(b, 16);
 	let np = get_u32(b, 20);
-	if b[24..32] != kb_sig()[..] { return false; }
+	if b[24..32] != kb_sig()[..] && b[24..32] != kb_sig(true)[..] { return false; }
 	var o = 32;
 	for n in 0..nv {
 		if o >= b.len { return false; }
@@ -318,6 +341,7 @@ fn load_tex() bool {
 	true
 }
 fn build_grid() {
+	SP_REV++;
 	reset_lut();
 	if !load_tex() {
 		reset_lut();
@@ -332,7 +356,6 @@ fn build_grid() {
 struct QTerm { w byte[..128], wt int, cell int, syn int }
 var SN_B0 = 0;
 var SN_B1 = 0;
-var SN_WIN = 0;
 var SN_S = 0;
 var SN_E = 0;
 var SN_ALSO int[>..];
@@ -472,7 +495,7 @@ fn weigh_term(terms QTerm[>..]&, ti int, n int, ids int[>..]&) int {
 	ids.clear();
 	postings(terms[ti].cell, ids);
 	if ids.len == 0 { return 0; }
-	sort(ids[..]) { a, b => a < b };
+	for j in 1..ids.len { if ids[j] < ids[j - 1] { sort(ids[..]) { a, b => a < b }; break; } }
 	var df = 0;
 	for j in 0..ids.len { if j == 0 || ids[j] != ids[j - 1] { df += 1; } }
 	let r = max(1, (n * 4) / (df + 1));
@@ -484,32 +507,41 @@ fn weigh_term(terms QTerm[>..]&, ti int, n int, ids int[>..]&) int {
 fn rank(terms QTerm[>..]&) Hit[>..] {
 	if hy_on() { return hy_rank(terms); }
 	if !GBUILT { build_grid(); }
-	var scores = dictionary<int, int> {};
+	var scores int[>..] = [];
+	scores.resize(ENTRIES.len, 0);
+	var matched int[>..] = [];
+	var lens int[>..] = [];
 	var ids int[>..] = [];
 	var total = 0;
 	let n = ENTRIES.len + 1;
 	for ti in 0..terms.len {
+		lens.push(stem_y(terms[ti].w[..]).len);
 		let wt = weigh_term(terms, ti, n, ids);
 		if wt == 0 { continue; }
 		if terms[ti].syn == 0 { total += wt; }
-		for j in 0..ids.len { if j == 0 || ids[j] != ids[j - 1] { if ENTRIES[ids[j]].len > 0 { update(scores, ids[j], 0) { it += wt; }; } } }
+		for id, j in ids {
+			if (j > 0 && id == ids[j - 1]) || ENTRIES[id].len == 0 { continue; }
+			if scores[id] == 0 { matched.push(id); }
+			scores[id] += wt;
+		}
 	}
 	let keep_sess = wants_session(terms);
 	var has_doc_conf = false;
 	var hits Hit[>..] = [];
 	var kl byte[>..] = [];
-	each(scores) { id, sc =>
+	for id in matched {
+		let sc = scores[id];
 		let ek = ekey(id);
 		let eph = is_ephemeral_key(ek);
 		var s = sc;
 		lower_into(ek, kl);
-		for ti in 0..terms.len { if terms[ti].wt > 0 && has_word(kl[..], stem_y(terms[ti].w[..])) { s += terms[ti].wt; } }
+		for ti in 0..terms.len { if terms[ti].wt > 0 && has_word(kl[..], terms[ti].w[..lens[ti]]) { s += terms[ti].wt; } }
 		if starts_with(ek, "manual::") || starts_with(ek, "claude::") { s += 3; }
 		let c1 = if sc * 3 >= total { 1 } else { 0 };
 		if c1 == 1 && !eph { has_doc_conf = true; }
 		if eph && !keep_sess { s = max(1, s / 4); }
 		hits.push(Hit { id: id, score: s, conf: c1 });
-	};
+	}
 	if has_doc_conf && !keep_sess {
 		var clean Hit[>..] = [];
 		for h in hits { if !is_ephemeral_key(ekey(h.id)) { clean.push(h); } }
@@ -521,9 +553,8 @@ fn rank(terms QTerm[>..]&) Hit[>..] {
 	let nre = min(nc, 45);
 	var scr byte[>..] = [];
 	for j in 0..nre {
-		scr.clear();
-		snippet(entry_text(hits[j].id), terms, 600, scr);
-		hits[j].score = SN_WIN * 2 + hits[j].score;
+		let score = snippet(entry_text(hits[j].id), terms, 600, scr, true);
+		hits[j].score = score * 2 + hits[j].score;
 	}
 	sort(hits[..nre]) { a, b => a.score > b.score || (a.score == b.score && (ENTRIES[a.id].len < ENTRIES[b.id].len || (ENTRIES[a.id].len == ENTRIES[b.id].len && a.id < b.id))) };
 	if nre > 0 {
@@ -562,6 +593,13 @@ fn mask_wt(terms QTerm[>..]&, m uint) int {
 }
 fn scan_lines(txt const byte[:], terms QTerm[>..]&, st int[>..]&, sc uint[>..]&, df bool[>..]&) {
 	var lb byte[>..] = [];
+	var lens int[..64] = [];
+	var bases int[..64] = [];
+	for ti in 0..min(terms.len, 64) {
+		let w = terms[ti].w[..];
+		lens.push(stem_y(w).len);
+		bases.push(stem_base(w).len);
+	}
 	var a = 0;
 	while a < txt.len {
 		var e = a;
@@ -569,10 +607,10 @@ fn scan_lines(txt const byte[:], terms QTerm[>..]&, st int[>..]&, sc uint[>..]&,
 		let sl = txt[a..min(e, a + 2048)];
 		lower_into(sl, lb);
 		var m uint = 0;
-		for ti in 0..min(terms.len, 64) {
+		for ti in 0..lens.len {
 			if terms[ti].wt > 0 {
-				let sy = stem_y(terms[ti].w[..]);
-				let sb = stem_base(terms[ti].w[..]);
+				let sy = terms[ti].w[..lens[ti]];
+				let sb = terms[ti].w[..bases[ti]];
 				if has_word_raw(sl, lb[..], sy) || (sb.len >= 3 && sb != sy && has_word_raw(sl, lb[..], sb)) { m = m | ((1 as uint) << (ti as uint)); }
 			}
 		}
@@ -605,6 +643,18 @@ fn line_value(terms QTerm[>..]&, st int[>..]&, sc uint[>..]&, df bool[>..]&, j i
 	let llen = st[j + 1] - st[j];
 	if llen > 280 && !df[j] { raw / 2 } else { raw }
 }
+fn matching_lines(terms QTerm[>..]&, st int[>..]&, sc uint[>..]&, df bool[>..]&, sec_a int, sec_b int) int[>..] {
+	var order int[>..] = [];
+	var scores int[>..] = [];
+	scores.resize(sc.len, 0);
+	for j in 0..sc.len {
+		if sc[j] == 0 { continue; }
+		scores[j] = line_value(terms, st, sc, df, j) + (if j >= sec_a && j <= sec_b { 48 } else { 0 });
+		order.push(j);
+	}
+	sort(order[..]) { x, y => scores[x] > scores[y] || (scores[x] == scores[y] && x < y) };
+	order
+}
 fn grow_win(st int[>..]&, df bool[>..]&, nl int, center int, budget int) int, int, int {
 	var s = center;
 	var e = center;
@@ -617,7 +667,14 @@ fn grow_win(st int[>..]&, df bool[>..]&, nl int, center int, budget int) int, in
 	}
 	return s, e, used;
 }
-fn snippet(txt const byte[:], terms QTerm[>..]&, mc int, out byte[>..]&) int {
+fn focus_lines(sc uint[>..]&, a int&, b int&, margin int) {
+	var lo = a;
+	var hi = b;
+	while lo < hi && sc[lo] == 0 { lo++; }
+	while hi > lo && sc[hi] == 0 { hi--; }
+	if sc[lo] != 0 { a = max(a, lo - margin); b = min(b, hi + margin); }
+}
+fn snippet(txt const byte[:], terms QTerm[>..]&, mc int, out byte[>..]&, score_only bool = false, margin int = -1) int {
 	var st int[>..] = [];
 	var sc uint[>..] = [];
 	var df bool[>..] = [];
@@ -631,9 +688,9 @@ fn snippet(txt const byte[:], terms QTerm[>..]&, mc int, out byte[>..]&) int {
 		let v = line_value(terms, st, sc, df, j);
 		if v > bs { bs = v; b = j; }
 	}
-	SN_WIN = bs;
 	SN_B0 = st[b];
 	SN_B1 = min(st[b + 1] - 1, txt.len);
+	if score_only { return bs; }
 	var s = 0;
 	var e = nl - 1;
 	var b2 = -1;
@@ -662,6 +719,10 @@ fn snippet(txt const byte[:], terms QTerm[>..]&, mc int, out byte[>..]&) int {
 			e = we;
 		}
 	}
+	if margin >= 0 {
+		focus_lines(sc, s, e, margin);
+		if s2 >= 0 { focus_lines(sc, s2, e2, margin); }
+	}
 	SN_S = s + 1;
 	SN_E = e + 1;
 	var cand int[>..] = [];
@@ -679,6 +740,7 @@ fn snippet(txt const byte[:], terms QTerm[>..]&, mc int, out byte[>..]&) int {
 	let b1_cap = if s2 >= 0 { mc * 3 / 5 } else { mc };
 	let body = txt[st[s]..min(st[e + 1] - 1, txt.len)];
 	if body.len > b1_cap { out.append(body[..utf8_floor(body, b1_cap)]); out.append("..."); } else { out.append(body); }
+	var visible = false;
 	if s2 >= 0 {
 		out.append("\nL");
 		format(out, s2 + 1);
@@ -687,16 +749,22 @@ fn snippet(txt const byte[:], terms QTerm[>..]&, mc int, out byte[>..]&) int {
 		out.push('\n');
 		let body2 = txt[st[s2]..min(st[e2 + 1] - 1, txt.len)];
 		let b2_cap = max(80, mc - min(body.len, b1_cap));
+		visible = body2.len <= b2_cap;
 		if body2.len > b2_cap { out.append(body2[..utf8_floor(body2, b2_cap)]); out.append("..."); } else { out.append(body2); }
 	}
-	if SN_ALSO.len > 0 {
-		out.append("\nalso:");
-		for x in SN_ALSO[..min(SN_ALSO.len, 8)] { out.append(" L"); format(out, x); }
-		if cand.len > 8 { out.append(" (+"); format(out, cand.len - 8); out.append(")"); }
+	var printed = 0;
+	for x in SN_ALSO {
+		if visible && x > s2 && x <= e2 + 1 { continue; }
+		out.append(if printed == 0 { "\nalso: L" } else if margin >= 0 { "," } else { " L" });
+		format(out, x);
+		printed++;
+		if printed == 8 { break; }
 	}
+	if printed > 0 && cand.len > 8 { out.append(" (+"); format(out, cand.len - 8); out.append(")"); }
 	hl
 }
 fn flush_index() {
+	if !WRITE_OK { return; }
 	var out byte[>..] = [];
 	out.append("{\"schema_version\":1,\"magic\":\"ATEXKB01\",\"page_w\":");
 	format(out, PAGE_W);
@@ -754,25 +822,31 @@ fn load_kb(dir const byte[:]) bool {
 	let raw .= IDXRAW;
 	if !read_file(idx_path, raw) {
 		ensure_kb_dirs(dir);
-		PAGES.clear();
-		pages_reset();
-		ENTRIES.clear();
-		clear(KIDX);
-		KARENA.clear();
-		ROOTS.clear();
-		PAGE_BYTES = PAGE_W * PAGE_H * 4;
-		GBUILT = false;
-		if kb_lock(LOCK_WAIT_MS) {
-			if !file_exists(idx_path) { flush_index(); }
+		if !kb_lock(LOCK_WAIT_MS) { return false; }
+		if !file_exists(idx_path) {
+			PAGES.clear();
+			pages_reset();
+			ENTRIES.clear();
+			clear(KIDX);
+			KARENA.clear();
+			ROOTS.clear();
+			PAGE_BYTES = PAGE_W * PAGE_H * 4;
+			GBUILT = false;
+			WRITE_OK = true;
+			flush_index();
 			kb_unlock();
+			return WRITE_OK;
 		}
-		return true;
+		raw.clear();
+		let loaded = read_file(idx_path, raw);
+		kb_unlock();
+		if !loaded { return false; }
 	}
 	if find(raw[..], "\"entries\"") < 0 {
 		write_stderr("[atex] corrupt index.json\n");
 		return false;
 	}
-	LAST_SIG = hash(raw[..]);
+	WRITE_OK = false;
 	var r = json::reader(raw[..]);
 	PAGES.clear();
 	pages_reset();
@@ -836,8 +910,11 @@ fn load_kb(dir const byte[:]) bool {
 			};
 		} else { json::skip_value(r); }
 	};
+	if !json::finish(r) { write_stderr("[atex] corrupt index.json\n"); return false; }
+	LAST_SIG = hash(raw[..]);
 	PAGE_BYTES = PAGE_W * PAGE_H * 4;
 	GBUILT = false;
+	WRITE_OK = true;
 	true
 }
 fn valid_key(k const byte[:]) bool {
@@ -902,7 +979,8 @@ fn kb_beat() {
 }
 fn kb_refresh() bool {
 	IDXRAW.clear();
-	if !read_file(str(ADIR, "/index.json"), IDXRAW) || hash(IDXRAW[..]) == LAST_SIG { return true; }
+	if !read_file(str(ADIR, "/index.json"), IDXRAW) { return false; }
+	if WRITE_OK && hash(IDXRAW[..]) == LAST_SIG { return true; }
 	let d = str(ADIR);
 	load_kb(d[..])
 }
@@ -920,33 +998,31 @@ fn kb_begin() bool {
 	true
 }
 fn write_page(p int) {
+	if !WRITE_OK { return; }
+	kb_beat();
 	if write_file_atomic(str(ADIR, "/pages/", PAGES[p].fname), PDATA[p][..]) { PDIRTY[p] = false; } else { WRITE_OK = false; }
 }
-fn put_kb_entry_mem(full_key const byte[:], text const byte[:], src_b int, write_pg bool) {
+fn put_kb_entry_mem(full_key const byte[:], text const byte[:], src_b int, write_pg bool, prefix const byte[:] = "page_") {
 	kb_beat();
-	if PAGES.len == 0 {
-		var pg = Page { idx: 0, used: 0, .. };
-		pg.fname.append("page_000000.kb.page");
-		PAGES.push(pg);
-	}
 	var p = PAGES.len - 1;
-	ensure_page_loaded(p);
-	if PAGES[p].used + text.len > PAGE_BYTES {
-		if write_pg { write_page(p); }
+	if p < 0 || PAGES[p].used + text.len > PAGE_BYTES {
 		p = PAGES.len;
 		var pg = Page { idx: p, used: 0, .. };
-		format(pg.fname, "page_");
+		format(pg.fname, prefix);
 		format_int(pg.fname, p, 10, 6, '0');
 		pg.fname.append(".kb.page");
 		PAGES.push(pg);
-		ensure_page_loaded(p);
 	}
+	ensure_page_loaded(p);
+	if PDATA[p].len < PAGES[p].used { WRITE_OK = false; }
 	let need = max(PAGE_BYTES, PAGES[p].used + text.len);
 	if PDATA[p].len < need { PDATA[p].resize(need, 0); }
+	if PUSE[p] == 0 && PDATA[p].len > 0 { PUSE[p] = PTICK; PLOADED += 1; }
 	let off = PAGES[p].used;
 	for i in 0..text.len { PDATA[p][off + i] = text[i]; }
 	PAGES[p].used += text.len;
-	if write_pg { write_page(p); } else { PDIRTY[p] = true; }
+	PDIRTY[p] = true;
+	if write_pg { write_page(p); }
 	let sb = if src_b > 0 { src_b } else { text.len };
 	if (kfind(full_key) >= 0) {
 		let id = kfind(full_key);
@@ -1102,7 +1178,7 @@ var SW_FILES = 0;
 fn walk_index(dir const byte[:], rel const byte[:], depth int) int {
 	if SW_FILES >= 2500 { return 0; }
 	var names byte[>..] = [];
-	if !list_dir(dir, names) { return 0; }
+	if !list_dir(dir, names) { SW_MISSING = true; return 0; }
 	var count = 0;
 	for nm in split(names[..], '\n') {
 		if SW_FILES >= 2500 { break; }
@@ -1138,13 +1214,23 @@ fn abs_path(p const byte[:]) byte[>..] {
 	if p.len == 0 || p == "." { return cwd; }
 	str(cwd, "/", p)
 }
-fn add_root(path const byte[:]) {
-	let full = abs_path(path);
+fn add_root(path const byte[:], scoped bool = false) bool {
+	var full = abs_path(path);
+	while full.len > 1 && full[full.len - 1] == '/' { full.pop(); }
 	var hm byte[>..] = [];
-	if full.len <= 1 || (env("HOME", hm) && hm[..] == full[..]) { return; }
+	if full.len <= 1 || (env("HOME", hm) && hm[..] == full[..]) || (scoped && (!is_dir(full) || base_name(full) == ".." || base_name(full) == ".")) { return false; }
 	let tag = str("@", full);
-	for r in ROOTS { if r[..] == full[..] || r[..] == tag[..] { return; } }
-	ROOTS.push(copy(full));
+	for r in ROOTS { if r[..] == full[..] || r[..] == tag[..] { return !scoped || r[..] == tag[..]; } }
+	if scoped {
+		for r in ROOTS {
+			if starts_with(r, "@") && base_name(r[1..]) == base_name(full) && is_dir(r[1..]) { return false; }
+		}
+		ROOTS.push(copy(tag));
+		var i = ROOTS.len - 1;
+		while i > 0 { ROOTS[i] = copy(ROOTS[i - 1]); i--; }
+		ROOTS[0] = copy(tag);
+	} else { ROOTS.push(copy(full)); }
+	true
 }
 fn find_git_root(p0 const byte[:]) byte[>..] {
 	if p0.len == 0 { return str(""); }
@@ -1178,11 +1264,18 @@ fn jit_repo(p0 const byte[:], kb_dir const byte[:]) bool {
 	}
 	let tag = str("@", gr);
 	for r in ROOTS { if r[..] == gr[..] || r[..] == tag[..] { kb_sweep(); return true; } }
-	if ROOTS.len >= 25 || !kb_begin() { return false; }
-	ROOTS.push(copy(tag));
+	if !kb_begin() { return false; }
+	var active = 0;
+	for r in ROOTS {
+		if r[..] == gr[..] || r[..] == tag[..] { kb_unlock(); return true; }
+		if is_dir(if starts_with(r, "@") { r[1..] } else { r[..] }) { active++; }
+	}
+	if active >= 25 { kb_unlock(); return false; }
+	if !add_root(gr, true) { kb_unlock(); return false; }
+	ensure_kb_dirs(kb_dir);
 	apply_roots(max(PAGES.len - 1, 0));
 	kb_unlock();
-	true
+	WRITE_OK
 }
 fn walk_roots() int {
 	SW_SEEN.clear();
@@ -1196,6 +1289,7 @@ fn walk_roots() int {
 		let pref const byte[:] = if tagged { base_name(dir) } else { "" };
 		if is_dir(dir) { count += walk_index(dir, pref, 1); } else { SW_MISSING = true; }
 	}
+	if SW_FILES >= 2500 { SW_MISSING = true; }
 	count
 }
 fn gone_from_root(i int) bool {
@@ -1216,8 +1310,7 @@ fn apply_roots(first_page int) int {
 		}
 	}
 	for p in first_page..PAGES.len {
-		ensure_page_loaded(p);
-		write_page(p);
+		if p < PDIRTY.len && PDIRTY[p] { write_page(p); }
 	}
 	flush_index();
 	count
@@ -1242,19 +1335,23 @@ fn kb_sweep() {
 	apply_roots(max(PAGES.len - 1, 0));
 	kb_unlock();
 }
-fn run_init(proj_dir const byte[:], kb_dir const byte[:]) {
+fn run_init(proj_dir const byte[:], kb_dir const byte[:], scoped bool) {
 	ensure_kb_dirs(kb_dir);
-	load_kb(kb_dir);
-	if !kb_begin() { return; }
+	if !load_kb(kb_dir) || !kb_begin() { exit(1); }
 	var count = 0;
 	var hm byte[>..] = [];
 	if env("HOME", hm) && hm.len > 0 {
 		let gcl = str(hm, "/.claude/CLAUDE.md");
 		if file_exists(gcl) && !file_fresh(kfind("claude::global"), gcl[..]) { count += ingest_doc("claude", "global", gcl[..]); }
 	}
-	add_root(proj_dir);
+	if !add_root(proj_dir, scoped) && scoped {
+		kb_unlock();
+		write_stderr("[atex init] cannot register this repo prefix. Check for an existing root or a name conflict.\n");
+		exit(1);
+	}
 	count += apply_roots(0);
 	kb_unlock();
+	if !WRITE_OK { write_stderr("[atex init] could not save index or pages\n"); exit(1); }
 	write_stdout(str("[atex init] indexed ", count, " entries (", ENTRIES.len, " total) into ", ADIR, " (gold/helium-native)\n")[..]);
 	flush_stdout();
 }
@@ -1765,12 +1862,12 @@ fn start_all(d json::Doc&, root int) bool {
 	}
 	ok
 }
-fn shell_hint() const byte[:] { "Same session, from the shell (these work before MCP loads):\n  atex search \"<words>\" [--exact] [--page N]\n  atex where \"<words>\" [--path <prefix>]\n  atex recall <key> [--query \"<words>\" | --lines a-b]\n  atex remember <key> [--text \"<fact>\" | --file <path>]\n  atex keys [--prefix <prefix>]\n" }
+fn shell_hint() const byte[:] { "Same session, from the shell (these work before MCP loads):\n  atex search \"<words>\" [--exact] [--page N]\n  atex where \"<words>\" [--path <prefix>]\n  atex where \"callers NAME ...\" --path file.gold\n  atex recall <key> [--query \"<words>\" | --lines a-b]\n  atex remember <key> [--text \"<fact>\" | --file <path>]\n  atex keys [--prefix <prefix>]\n" }
 fn run_doctor() {
 	var hm byte[>..] = [];
 	env("HOME", hm);
 	var fails = 0;
-	write_stdout("atex 0.4.9 (gold/helium-native)\n");
+	write_stdout("atex 0.5.0 (gold/helium-native)\n");
 	if is_dir(str(hm, "/.claude")) {
 		var raw byte[>..] = [];
 		read_file(str(hm, "/.claude/settings.json"), raw);
@@ -2175,7 +2272,7 @@ fn atex_grep_hit(q const byte[:], p0 const byte[:], kb_dir const byte[:], g int)
 	let fmc = if g >= 4 { 350 } else { 550 };
 	for i in 0..top_n {
 		ans.push('\n');
-		ans.append(file_query_text(ekey(ids[i]), entry_text(ids[i]), q, fmc)[..]);
+		ans.append(file_query_text(ids[i], q, fmc)[..]);
 	}
 	ans
 }
@@ -2752,7 +2849,7 @@ fn run_selftest() int {
 	apply_roots(0);
 	kb_unlock();
 	let w_old = where_text("ORIGINAL_VALUE", 3, "");
-	let in_file = file_query_text("project::tier.py", entry_text(kfind("project::tier.py")), "ORIGINAL_VALUE", 600);
+	let in_file = file_query_text(kfind("project::tier.py"), "ORIGINAL_VALUE", 600);
 	var tiers = find(w_old[..], "project::tier.py 1: L2") >= 0 && find(in_file[..], "ORIGINAL_VALUE") >= 0;
 	write_file(src_file[..], "alpha\nCHANGED_VALUE here\nomega\n");
 	LAST_SWEEP = 0;
@@ -2810,11 +2907,14 @@ fn send_err(d json::Doc&, id_node int, code int, msg const byte[:]) {
 	flush_stdout();
 }
 fn format_stats_line() byte[>..] {
+	if hybrid_enabled() { sphere_load(); }
+	let mode = if !hybrid_enabled() { "off" } else if SP_XYZ.len == 0 { "project" } else { "concepts" };
+	let graph = if env_int("ATEX_HYBRID", 1) == 0 { "off" } else if caller_hc().len > 0 { "hc" } else { "local" };
 	var used = 0;
 	for pg in PAGES { used += pg.used; }
 	let cap = PAGES.len * PAGE_BYTES;
 	let util = if cap > 0 { (used as real / cap as real) * 100.0 } else { 0.0 };
-	str("entries=", ENTRIES.len, " pages=", PAGES.len, " used=", fmt(used as real / 1000000.0, 2), "MB capacity=", fmt(cap as real / 1000000.0, 2), "MB fill=", fmt(util, 1), "% engine=gold/helium-native")
+	str("entries=", ENTRIES.len, " pages=", PAGES.len, " used=", fmt(used as real / 1000000.0, 2), "MB capacity=", fmt(cap as real / 1000000.0, 2), "MB fill=", fmt(util, 1), "% engine=gold/helium-native sphere=", mode, " callers=", graph)
 }
 fn proj_slug(cwd const byte[:]) byte[>..] {
 	var sl byte[>..] = [];
@@ -2826,15 +2926,20 @@ fn clip(out byte[>..]&, s const byte[:], n int) {
 	if s.len > n { out.append(s[..utf8_floor(s, n)]); out.append(" [...]"); } else { out.append(s); }
 }
 fn compact_kb_mem(prune_sess bool) {
-	let old_pages = PAGES.len;
+	if !WRITE_OK { return; }
+	let old_pages = copy(PAGES);
+	let prefix = str("page_", time_ns(), "_");
 	var ks byte[>..][>..] = [];
 	var ts byte[>..][>..] = [];
 	var sbs int[>..] = [];
 	var mts int[>..] = [];
 	for i in 0..ENTRIES.len {
 		if ENTRIES[i].len <= 0 { continue; }
+		kb_beat();
+		trim_pages();
 		let k = str(ekey(i));
 		let raw = entry_text(i);
+		if raw.len != ENTRIES[i].len { WRITE_OK = false; write_stderr(str("[atex compact] cannot read ", k, "\n")); return; }
 		let trimmed = if prune_sess && is_ephemeral_key(k[..]) && raw.len > 8000 { excerpt_output(raw, 8000, k[..]) } else { str(raw) };
 		ks.push(copy(k));
 		ts.push(copy(trimmed));
@@ -2849,19 +2954,17 @@ fn compact_kb_mem(prune_sess bool) {
 	GBUILT = false;
 	HY_BUILT = false;
 	for i in 0..ks.len {
-		put_kb_entry_mem(ks[i][..], ts[i][..], sbs[i], false);
+		put_kb_entry_mem(ks[i][..], ts[i][..], sbs[i], false, prefix[..]);
 		ENTRIES[kfind(ks[i][..])].mt = mts[i];
 	}
 	for p in 0..PAGES.len { write_page(p); }
-	for p in PAGES.len..old_pages {
-		var fnm byte[..64] = [];
-		format(fnm, "page_");
-		format_int(fnm, p, 10, 6, '0');
-		fnm.append(".kb.page");
-		delete_file(str(ADIR, "/pages/", fnm[..]));
-	}
-	delete_file(str(ADIR, "/index.tex"));
 	flush_index();
+	let unused = if WRITE_OK { old_pages[..] } else { PAGES[..] };
+	for pg in unused {
+		let f = pg.fname[..];
+		if starts_with(f, "page_") && ends_with(f, ".kb.page") && find(f, "/") < 0 && find(f, "\\") < 0 { delete_file(str(ADIR, "/pages/", f)); }
+	}
+	if WRITE_OK { delete_file(str(ADIR, "/index.tex")); }
 }
 fn run_compact(prune_sess bool) {
 	if !kb_begin() { exit(1); }
@@ -2873,6 +2976,7 @@ fn run_compact(prune_sess bool) {
 	var after_used = 0;
 	for pg in PAGES { after_used += pg.used; }
 	kb_unlock();
+	if !WRITE_OK { write_stderr("[atex compact] failed to commit, previous index retained\n"); exit(1); }
 	write_stdout(str("[atex compact] entries ", before_ent, " -> ", ENTRIES.len, ", pages ", before_pages, " -> ", PAGES.len, ", used ", fmt(before_used as real / 1000000.0, 2), "MB -> ", fmt(after_used as real / 1000000.0, 2), "MB\n")[..]);
 	flush_stdout();
 }
@@ -3503,11 +3607,315 @@ fn line_of(txt const byte[:], at int) int {
 	for i in 0..min(at, txt.len) { if txt[i] == '\n' { n += 1; } }
 	n
 }
+struct Pole { x real, y real, z real }
+var SP_LOADED = false;
+var SP_WORD dictionary<int, int>;
+var SP_XYZ byte[>..];
+var SP_REV = 0;
+fn hybrid_enabled() bool { env_int("ATEX_HYBRID", 1) != 0 && env_int("ATEX_FULL_CONTEXT", 0) == 0 }
+fn sphere_array(data const byte[:], name const byte[:], kind const byte[:]) byte[>..] {
+	var p = 0;
+	while p + 30 <= data.len && get_u32(data, p) == 0x04034b50 {
+		let head = p + 30;
+		let ex = head + (binary::le(data, p + 26, 2) as int);
+		let start = ex + (binary::le(data, p + 28, 2) as int);
+		if start > data.len { break; }
+		var size = get_u32(data, p + 18);
+		var raw = get_u32(data, p + 22);
+		if size == 4294967295 {
+			if start - ex < 20 || get_u32(data, ex) != 0x00100001 { break; }
+			raw = binary::le(data, ex + 4, 8) as! int;
+			size = binary::le(data, ex + 12, 8) as! int;
+		}
+		if size < 0 || size > data.len - start { break; }
+		if data[head..ex] == name {
+			var out byte[>..] = [];
+			if raw < 10 || raw > 8388608 || binary::le(data, p + 8, 2) != 8 || !zlib::inflate_raw(data[start..start + size], out) || out.len != raw { break; }
+			let at = 10 + (binary::le(out, 8, 2) as int);
+			if at > raw || out[1..6] != "NUMPY" || out[6] != 1 || find(out[..at], kind) < 0 { break; }
+			return copy(out[at..]);
+		}
+		p = start + size;
+	}
+	str("")
+}
+fn sphere_load() {
+	if SP_LOADED { return; }
+	SP_LOADED = true;
+	var path byte[>..] = [];
+	var home byte[>..] = [];
+	if !env("AMI_SPHERE", path) && env("HOME", home) { path = str(home, "/ai/Amni-Ai/data/concepts/sphere.npz"); }
+	var data byte[>..] = [];
+	if !is_abs(path) || !read_file_range(path, 0, 33554432, data) || data.len == 33554432 { return; }
+	let h = sphere_array(data, "word_hash.npy", "<u4");
+	let n = sphere_array(data, "word_node.npy", "<i4");
+	let xyz = sphere_array(data, "xyz.npy", "<f4");
+	if h.len == 0 || h.len != n.len || h.len % 4 != 0 || xyz.len == 0 || xyz.len % 12 != 0 { return; }
+	SP_XYZ = copy(xyz);
+	for i in 0..h.len / 4 {
+		let node = get_u32(n, i * 4);
+		if node < xyz.len / 12 { insert(SP_WORD, get_u32(h, i * 4), node * 12); }
+	}
+}
+fn sphere_add(v Pole&, word const byte[:], wt real) {
+	var h = 0;
+	for c in word { h = (h * 83492791 + (lower(c) as int) + 1) & 4294967295; }
+	let o = get(SP_WORD, h, -1);
+	if o >= 0 {
+		let x, _ = binary::read_f32le(SP_XYZ, o);
+		let y, _ = binary::read_f32le(SP_XYZ, o + 4);
+		let z, _ = binary::read_f32le(SP_XYZ, o + 8);
+		let norm = sqrt((x * x + y * y + z * z) as real);
+		if norm > 0.00001 && norm < 100000.0 {
+			v.x += wt * (x as real) / norm; v.y += wt * (y as real) / norm; v.z += wt * (z as real) / norm;
+			return;
+		}
+	}
+	let a = ((h & 65535) as real) * 0.00009587379924285257;
+	let b = ((h >> 16) as real) / 32767.5 - 1.0;
+	let r = sqrt(max(0.0, 1.0 - b * b));
+	v.x += wt * r * cos(a); v.y += wt * r * sin(a); v.z += wt * b;
+}
+fn sphere_hint(txt const byte[:], terms QTerm[>..]&, st int[>..]&, sc uint[>..]&, order int[>..]&) int {
+	if !hybrid_enabled() || order.len < 3 || terms.len < 2 || terms.len > 64 || FUZZY_ID.len > 0 { return -1; }
+	var total = 0;
+	var count = 0;
+	for t in terms { if t.syn == 0 && t.wt > 0 { total += t.wt; count++; } }
+	if count < 2 || mask_wt(terms, sc[order[0]]) >= total { return -1; }
+	sphere_load();
+	var q = Pole { .. };
+	for t in terms { if t.syn == 0 && t.wt > 0 { sphere_add(q, t.w, t.wt as real); } }
+	let norm = q.x*q.x + q.y*q.y + q.z*q.z;
+	var best = 0.55;
+	var choice = -1;
+	var seen = dictionary<int, int> {};
+	for i in 1..min(order.len, 37) {
+		let j = order[i];
+		let a = j / 5 * 5;
+		if a == order[0] / 5 * 5 || contains(seen, a) { continue; }
+		insert(seen, a, 1);
+		let b = min(a + 5, sc.len);
+		var mask uint = 0;
+		for u in a..b { mask = mask | sc[u]; }
+		let coverage = min(1.0, (mask_wt(terms, mask) as real) / (total as real));
+		if coverage < 0.35 || (mask & ~sc[order[0]]) == 0 { continue; }
+		let chunk = txt[st[a]..min(min(st[b], txt.len), st[a] + 2048)];
+		var p = Pole { .. };
+		var pos = 0;
+		var word byte[..128] = [];
+		while pos < chunk.len {
+			let start = pos;
+			while pos < chunk.len && is_tok_lead(chunk[pos]) && (pos == start || !is_camel_split(chunk, pos, chunk.len)) { pos++; }
+			if pos == start { pos++; continue; }
+			word.clear();
+			for c in chunk[start..min(pos, start + 128)] { word.push(lower(c)); }
+			if !is_stop(word) { sphere_add(p, word, 1.0); }
+		}
+		let den = sqrt(norm * (p.x*p.x + p.y*p.y + p.z*p.z));
+		let sim = if den > 0.00001 { max(0.0, (p.x*q.x + p.y*q.y + p.z*q.z) / den) } else { 0.0 };
+		let score = 0.55 * coverage + 0.45 * sim;
+		if score > best { best = score; choice = i; }
+	}
+	if choice > 2 { let j = order[choice]; order[choice] = order[2]; order[2] = j; }
+	if choice > 0 { order[min(choice, 2)] } else { -1 }
+}
+struct CallerSymbol { name byte[>..], line int, col int, last int, end_col int }
+struct CallerGraph { dir byte[>..], file byte[>..], command byte[>..], source byte[>..], symbols CallerSymbol[>..] }
+fn caller_hc() byte[>..] {
+	var path byte[>..] = [];
+	var home byte[>..] = [];
+	if on_windows() { return str(""); }
+	if !env("ATEX_HC", path) && env("HOME", home) {
+		path = str(home, "/.local/bin/atex-hc");
+		if !file_exists(path) { path = str(home, "/.local/bin/hc"); }
+	}
+	if path.len == 0 || path[0] != '/' || find(path, "\n") >= 0 || !file_exists(path) { return str(""); }
+	path
+}
+fn graph_query(g CallerGraph&, method const byte[:], params const byte[:]) byte[>..] {
+	let req = str(g.dir, "/request");
+	let res = str(g.dir, "/result");
+	var data byte[>..] = [];
+	if !write_file(req, str("textDocument/", method, "\n", g.file, "\n0\n", params)) || run_command(g.command) != 0 || !read_file(res, data) || !delete_file(res) || data.len == 0 || data[0] != '[' { return str(""); }
+	data
+}
+fn graph_point(d json::Doc&, row int, key const byte[:]) int { json::member(d, json::member(d, row, key), "start") }
+fn graph_catalog(g CallerGraph&) bool {
+	let raw = graph_query(g, "documentSymbol", "{}");
+	if raw.len == 0 { return false; }
+	var d = json::Doc {};
+	let root, _ = json::parse(raw, d);
+	if root < 0 { return false; }
+	for i in 0..json::count(d, root) {
+		let row = json::element(d, root, i);
+		if rp_num(d, row, "kind") != 12 { continue; }
+		let nm, ok = json::as_string(d, json::member(d, row, "name"));
+		if !ok { return false; }
+		let at = graph_point(d, row, "selectionRange");
+		let last = json::member(d, json::member(d, row, "range"), "end");
+		g.symbols.push(CallerSymbol { str(nm), rp_num(d, at, "line"), rp_num(d, at, "character"), rp_num(d, last, "line"), rp_num(d, last, "character") });
+	}
+	g.symbols.len > 0
+}
+fn direct_call(line const byte[:], col int, name const byte[:]) bool {
+	var units = 0;
+	for c, i in line {
+		if c & 0xc0 == 0x80 { continue; }
+		if units == col { return starts_with(line[i..], name) && starts_with(trim(line[i + name.len..]), "("); }
+		units += if c >= 0xf0 { 2 } else { 1 };
+	}
+	false
+}
+fn graph_refs(g CallerGraph&, name const byte[:], out byte[>..]&) bool {
+	var id = -1;
+	for f, i in g.symbols {
+		if f.name[..] != name { continue; }
+		if id >= 0 { format(out, name, " (ambiguous)\n"); return true; }
+		id = i;
+	}
+	if id < 0 { format(out, name, " (unknown)\n"); return true; }
+	let f = g.symbols[id];
+	let raw = graph_query(g, "references", str("{\"position\":{\"line\":", f.line, ",\"character\":", f.col, "}}"));
+	if raw.len == 0 { return false; }
+	var d = json::Doc {};
+	let root, _ = json::parse(raw, d);
+	if root < 0 { return false; }
+	let lines = split(g.source, '\n');
+	let uri = str("file://", g.file);
+	var found = false;
+	var calls = 0;
+	format(out, f.name, " L", f.line + 1, " <-");
+	for i in 0..json::count(d, root) {
+		let row = json::element(d, root, i);
+		let path, ok = json::as_string(d, json::member(d, row, "uri"));
+		if !ok || path != uri[..] { continue; }
+		let at = graph_point(d, row, "range");
+		let line = rp_num(d, at, "line");
+		let col = rp_num(d, at, "character");
+		if line == f.line && col == f.col { found = true; continue; }
+		if line < 0 || line >= lines.len || !direct_call(lines[line], col, name) { continue; }
+		for caller in g.symbols {
+			if (caller.line < line || (line == caller.line && col >= caller.col)) && (line < caller.last || (line == caller.last && col < caller.end_col)) {
+				if calls < 37 { format(out, " ", caller.name, "@", line + 1); }
+				calls++;
+				break;
+			}
+		}
+	}
+	if !found { return false; }
+	if calls == 0 { out.append(" none in file"); }
+	if calls > 37 { format(out, " +", calls - 37, " more"); }
+	out.push('\n');
+	true
+}
+struct LocalRef { name byte[>..], def int, calls int, refs byte[>..] }
+fn local_callers(g CallerGraph&, names const byte[:], out byte[>..]&) {
+	var targets LocalRef[>..] = [];
+	for name in split(names, ' ') { if name.len > 0 { targets.push(LocalRef { name: str(name), .. }); } }
+	var depth = 0;
+	var in_comment = false;
+	var caller byte[>..] = [];
+	for line, j in split(g.source, '\n') {
+		var i = 0;
+		var decl = false;
+		var quote byte = 0;
+		while i < line.len {
+			let c = line[i];
+			i++;
+			if in_comment { if c == '*' && i < line.len && line[i] == '/' { i++; in_comment = false; } continue; }
+			if quote != 0 { if c == '\\' { i++; } else if c == quote { quote = 0; } continue; }
+			if c == '/' && i < line.len && line[i] == '/' { break; }
+			if c == '/' && i < line.len && line[i] == '*' { i++; in_comment = true; continue; }
+			if c == '"' || c == '\'' { quote = c; continue; }
+			if c == '{' { depth++; continue; }
+			if c == '}' { depth = max(0, depth - 1); if depth == 0 { caller.clear(); } continue; }
+			if !is_tok_start(c) && c != '_' { continue; }
+			let a = i - 1;
+			while i < line.len && (is_tok_lead(line[i]) || line[i] == '_') { i++; }
+			let word = line[a..i];
+			if word == "fn" && depth == 0 { decl = true; continue; }
+			let definition = decl;
+			decl = false;
+			if definition { caller.clear(); caller.append(word); }
+			if !definition && (depth == 0 || caller.len == 0 || (a > 0 && (line[a-1] == ':' || line[a-1] == '.')) || !starts_with(trim(line[i..]), "(")) { continue; }
+			for t in 0..targets.len {
+				if targets[t].name[..] != word { continue; }
+				if definition { targets[t].def = if targets[t].def == 0 { j + 1 } else { -1 }; }
+				else {
+					if targets[t].calls < 37 { format(targets[t].refs, " ", caller, "@", j + 1); }
+					targets[t].calls++;
+				}
+			}
+		}
+	}
+	out.append("(approximate, same file)\n");
+	for t in targets {
+		if t.def <= 0 { format(out, t.name, if t.def < 0 { " (ambiguous)\n" } else { " (unknown)\n" }); continue; }
+		format(out, t.name, " L", t.def, " <-", t.refs);
+		if t.calls == 0 { out.append(" none in file"); }
+		if t.calls > 37 { format(out, " +", t.calls - 37, " more"); }
+		out.push('\n');
+	}
+}
+fn compiler_callers(g CallerGraph&, hc const byte[:], names const byte[:], out byte[>..]&) bool {
+	if hc.len == 0 || !is_abs(ADIR) { return false; }
+	g.dir = str(ADIR, "/lookup-", random_seed(), "-", time_ns());
+	if is_dir(g.dir) || !make_dir(g.dir) { return false; }
+	g.command = str(sh_q(hc), " --query ", sh_q(str(g.dir, "/request")), " ", sh_q(str(g.dir, "/result")), " </dev/null >/dev/null 2>&1");
+	var ok = graph_catalog(g);
+	for name in split(names, ' ') { if ok && name.len > 0 { ok = graph_refs(g, name, out); } }
+	delete_file(str(g.dir, "/request"));
+	delete_file(str(g.dir, "/result"));
+	delete_dir(g.dir);
+	ok
+}
+fn caller_lookup(scope const byte[:], names const byte[:]) byte[>..] {
+	let rel = if starts_with(scope, "project::") { scope[9..] } else { scope };
+	let stem = rel[..rel.len - 5];
+	let pair = str("project::", stem, ".gold");
+	let amni = str("project::", stem, ".amni");
+	let gold_id = kfind(pair);
+	let gold = gold_id >= 0 && ENTRIES[gold_id].len > 0;
+	let key = if gold { pair[..] } else { amni[..] };
+	let id = kfind(key);
+	if id < 0 || ENTRIES[id].len == 0 || is_section(id) { return str("(use the exact indexed project path of an .amni or .gold file)"); }
+	if names.len == 0 || names.len > 512 { return str("(supply function names)"); }
+	let list = split(names, ' ');
+	if list.len > 17 { return str("(up to 17 names per lookup)"); }
+	for name in list { for c in name { if !is_tok_lead(c) && c != '_' { return str("(use space-separated function names)"); } } }
+	let indexed = indexed_path(key);
+	let hc = caller_hc();
+	let missing = "(caller graph unavailable, showing indexed matches)\n";
+	if indexed.len == 0 { return str(missing, file_query_text(id, names, DEF_MC)); }
+	var current byte[>..] = [];
+	if !read_file_range(indexed, 0, ENTRIES[id].len + 1, current) || current[..] != entry_text(id) { return str("(source changed, refresh the index)"); }
+	var g = CallerGraph { .. };
+	g.file = if gold { str(indexed[..indexed.len - 5], ".amni") } else { copy(indexed) };
+	if find(g.file, "\n") >= 0 || find(g.file, "\r") >= 0 || (gold && file_mtime(g.file) < file_mtime(indexed)) || !read_file_range(g.file, 0, 1048576, g.source) || g.source.len == 0 || g.source.len > 1048575 { return str("(rebuild the Helium file, showing indexed matches)\n", file_query_text(id, names, DEF_MC)); }
+	var out = str(amni, "\n");
+	if !compiler_callers(g, hc, names, out) {
+		out.clear();
+		format(out, amni, "\n");
+		local_callers(g, names, out);
+	}
+	var verify byte[>..] = [];
+	if !read_file_range(g.file, 0, g.source.len + 1, verify) || verify[..] != g.source[..] { return str("(source changed during lookup)"); }
+	if gold {
+		verify.clear();
+		if !read_file_range(indexed, 0, current.len + 1, verify) || verify[..] != current[..] { return str("(Gold changed during lookup)"); }
+	}
+	out
+}
 fn where_text(q const byte[:], k int, scope const byte[:]) byte[>..] {
+	if starts_with(q, "callers ") && (ends_with(scope, ".amni") || ends_with(scope, ".gold")) && env_int("ATEX_HYBRID", 1) != 0 {
+		WH_ID.clear();
+		return caller_lookup(scope, trim(q[8..]));
+	}
 	var res byte[>..] = [];
 	var terms = query_terms(q);
 	let hits = rank(terms);
 	WH_ID.clear();
+	let dirs = if env_int("ATEX_FULL_CONTEXT", 0) == 0 { 3 } else { 7 };
 	var seen = dictionary<int, int> {};
 	var rest = 0;
 	var dn byte[>..][>..] = [];
@@ -3534,8 +3942,9 @@ fn where_text(q const byte[:], k int, scope const byte[:]) byte[>..] {
 			let sl = rfind(rel, "/");
 			let dir = if sl > 0 { rel[..sl + 1] } else { "./" };
 			var at = -1;
-			for i in 0..dn.len { if dn[i][..] == dir { at = i; } }
+			for i in 0..dn.len { if dn[i][..] == dir { at = i; break; } }
 			if at < 0 {
+				if dn.len >= dirs { continue; }
 				dn.push(str(dir));
 				dc.push(1);
 			} else { dc[at] += 1; }
@@ -3556,19 +3965,14 @@ fn where_text(q const byte[:], k int, scope const byte[:]) byte[>..] {
 				sec_b = line_of(txt, sp + stxt.len) - 1;
 			}
 		}
-		var order int[>..] = [];
-		for j in 0..sc.len { if sc[j] != 0 { order.push(j); } }
+		var order = matching_lines(terms, st, sc, df, sec_a, sec_b);
+		if starts_with(key, "project::") { let _ = sphere_hint(txt, terms, st, sc, order); }
 		WH_ID.push(id);
 		res.append(key);
 		if order.len == 0 {
 			res.append(" (name only)\n");
 			continue;
 		}
-		sort(order[..]) { x, y =>
-			let vx = line_value(terms, st, sc, df, x) + (if x >= sec_a && x <= sec_b { 48 } else { 0 });
-			let vy = line_value(terms, st, sc, df, y) + (if y >= sec_a && y <= sec_b { 48 } else { 0 });
-			vx > vy || (vx == vy && x < y)
-		};
 		res.push(' ');
 		format(res, order.len);
 		res.push(':');
@@ -3604,7 +4008,7 @@ fn where_text(q const byte[:], k int, scope const byte[:]) byte[>..] {
 		res.append("[+");
 		format(res, rest);
 		res.append(" more files:");
-		for i in 0..min(dn.len, 7) {
+		for i in 0..dn.len {
 			res.push(' ');
 			res.append(dn[i][..]);
 			res.push(' ');
@@ -3614,9 +4018,50 @@ fn where_text(q const byte[:], k int, scope const byte[:]) byte[>..] {
 	}
 	res
 }
-fn file_query_text(key const byte[:], txt const byte[:], q const byte[:], mc int) byte[>..] {
+struct Evidence { rev int, key byte[>..], query byte[>..], path byte[>..], answer byte[>..] }
+var REVIEWED Evidence[>..];
+fn indexed_path(key const byte[:]) byte[>..] {
+	if !starts_with(key, "project::") || key.len <= 9 || !valid_key(key) { return str(""); }
+	let rel = key[9..];
+	if is_abs(rel) || find(rel, ":") >= 0 { return str(""); }
+	for piece in split(rel, '/') { if piece == ".." || piece == "." || piece.len == 0 { return str(""); } }
+	var path byte[>..] = [];
+	for root in ROOTS {
+		let tagged = root.len > 0 && root[0] == '@';
+		let dir = if tagged { root[1..] } else { root[..] };
+		let pref = if tagged { str(base_name(dir), "/") } else { str("") };
+		if !starts_with(rel, pref) { continue; }
+		let p = str(dir, "/", rel[pref.len..]);
+		if !is_abs(p) || !file_exists(p) { continue; }
+		if path.len > 0 && path[..] != p[..] { return str(""); }
+		path = copy(p);
+	}
+	path
+}
+fn file_query_text(id int, q const byte[:], mc int) byte[>..] {
+	let key = ekey(id);
+	let reuse = hybrid_enabled() && mc == DEF_MC && q.len <= 512 && starts_with(key, "project::") && !is_section(id);
+	let path = if reuse { indexed_path(key) } else { str("") };
+	if path.len > 0 && GBUILT {
+		for e in REVIEWED {
+			if e.rev != SP_REV || e.query[..] != q || e.key[..] != key || e.path[..] != path[..] { continue; }
+			var current byte[>..] = [];
+			if !read_file_range(path, 0, ENTRIES[id].len + 1, current) || current[..] != entry_text(id) { return str(key, " changed on disk, refresh the index before reuse"); }
+			return copy(e.answer);
+		}
+	}
+	let answer = query_evidence(id, q, mc);
+	if path.len > 0 && answer.len < 2048 {
+		if REVIEWED.len >= 17 { REVIEWED.clear(); }
+		REVIEWED.push(Evidence { SP_REV, str(key), str(q), copy(path), copy(answer) });
+	}
+	answer
+}
+fn query_evidence(id int, q const byte[:], mc int) byte[>..] {
 	var res byte[>..] = [];
 	var terms = query_terms(q);
+	let key = ekey(id);
+	let txt = entry_text(id);
 	var ids int[>..] = [];
 	for ti in 0..terms.len { weigh_term(terms, ti, ENTRIES.len + 1, ids); }
 	var st int[>..] = [];
@@ -3624,22 +4069,24 @@ fn file_query_text(key const byte[:], txt const byte[:], q const byte[:], mc int
 	var df bool[>..] = [];
 	scan_lines(txt, terms, st, sc, df);
 	let nl = sc.len;
-	var order int[>..] = [];
-	for j in 0..nl { if sc[j] != 0 { order.push(j); } }
+	var order = matching_lines(terms, st, sc, df, -1, -1);
+	if mc == DEF_MC && starts_with(key, "project::") { let _ = sphere_hint(txt, terms, st, sc, order); }
 	res.append(key);
 	if order.len == 0 {
 		res.append(" has no matching lines");
 		return res;
 	}
-	sort(order[..]) { x, y => line_value(terms, st, sc, df, x) > line_value(terms, st, sc, df, y) || (line_value(terms, st, sc, df, y) == line_value(terms, st, sc, df, x) && x < y) };
 	var keep bool[>..] = [];
 	keep.resize(nl, false);
+	let focus = mc == DEF_MC && order.len > 3 && env_int("ATEX_FULL_CONTEXT", 0) == 0;
 	var used = 0;
 	var shown = 0;
 	for j in order {
 		if keep[j] { continue; }
-		let a = max(j - (if df[j] { 0 } else { 1 }), 0);
-		var b = min(j + (if df[j] { 8 } else { 2 }), nl - 1);
+		if focus && shown >= 5 { break; }
+		let brief = focus && shown > 0;
+		var a = max(j - (if df[j] || brief { 0 } else { 1 }), 0);
+		var b = min(j + (if df[j] { if focus { 3 } else { 8 } } else if brief { 0 } else { 2 }), nl - 1);
 		if df[j] {
 			var k = j + 1;
 			while k <= b {
@@ -3649,6 +4096,12 @@ fn file_query_text(key const byte[:], txt const byte[:], q const byte[:], mc int
 		}
 		var add = 0;
 		for x in a..b + 1 { if !keep[x] { add += st[x + 1] - st[x]; } }
+		if focus && used + add > mc {
+			a = j;
+			b = j;
+			add = st[j + 1] - st[j];
+			if shown > 0 && used + add > mc { continue; }
+		}
 		if shown > 0 && mc > 0 && used + add > mc { break; }
 		for x in a..b + 1 { keep[x] = true; }
 		used += add;
@@ -3669,27 +4122,29 @@ fn file_query_text(key const byte[:], txt const byte[:], q const byte[:], mc int
 		while y + 1 < nl && keep[y + 1] { y += 1; }
 		res.push('L');
 		format(res, x + 1);
-		res.push('-');
-		format(res, y + 1);
+		if y != x || !focus { res.push('-'); format(res, y + 1); }
 		res.push('\n');
 		let body = txt[st[x]..min(st[y + 1], txt.len)];
 		if mc > 0 && body.len > mc + 200 { res.append(body[..utf8_floor(body, mc)]); res.append("...\n"); } else { res.append(body); }
 		if res[res.len - 1] != '\n' { res.push('\n'); }
 		x = y + 1;
 	}
-	if shown < order.len {
+	var extra int[..8] = [];
+	var remaining = 0;
+	for j in order { if !keep[j] { remaining++; if extra.len < 8 { extra.push(j); } } }
+	if remaining > 0 {
 		res.append("[+");
-		format(res, order.len - shown);
+		format(res, remaining);
 		res.append(" more:");
-		for j in shown..min(order.len, shown + 8) {
-			res.append(" L");
-			format(res, order[j] + 1);
+		for j in 0..extra.len {
+			res.append(if j == 0 || !focus { " L" } else { "," });
+			format(res, extra[j] + 1);
 		}
 		res.append("]");
 	}
 	res
 }
-fn search_text(q const byte[:], k int, mc int, page int) byte[>..] {
+fn search_text(q const byte[:], k int, mc int, page int, full bool = false) byte[>..] {
 	var res byte[>..] = [];
 	var terms = query_terms(q);
 	let hits = rank(terms);
@@ -3704,24 +4159,42 @@ fn search_text(q const byte[:], k int, mc int, page int) byte[>..] {
 	}
 	if hits.len == 0 { res.append("(no stored entry contains these terms; exact=true scans raw text)"); return res; }
 	let pg = max(1, page);
-	var j = (pg - 1) * k;
+	let focus = !full && env_int("ATEX_FULL_CONTEXT", 0) == 0;
+	let width = max(1, min(k, hits.len));
+	if pg > hits.len + 1 { return str("(no more matches)"); }
+	var j = 0;
+	var first = true;
+	var stop = hits.len;
 	var seen byte[>..][>..] = [];
 	var dups int[>..] = [];
 	var body byte[>..] = [];
 	var cnt = 0;
-	while j < hits.len && cnt < k {
+	while j < stop {
+		if first && (cnt >= width || hits[j].conf == 0) {
+			if pg == 1 { break; }
+			first = false;
+			j = min(hits.len, j + (pg - 2) * width);
+			stop = min(hits.len, j + width);
+			seen.clear();
+			cnt = 0;
+			continue;
+		}
 		let h = hits[j];
-		if pg == 1 && h.conf == 0 { break; }
 		j += 1;
 		body.clear();
 		let txt = entry_text(h.id);
-		snippet(txt, terms, mc, body);
+		let margin = if !focus || mc != DEF_MC { -1 } else if cnt > 0 { 1 } else { 3 };
+		let limit = if margin == 1 { mc * 3 / 5 } else { mc };
+		let skip = first && pg > 1;
+		snippet(txt, terms, limit, body, skip, margin);
 		var bl byte[>..] = [];
 		bl.append(trim(txt[SN_B0..SN_B1]));
 		var dup = false;
 		for p in seen { if p[..] == bl[..] { dup = true; } }
-		if dup { dups.push(h.id); continue; }
+		if dup { if !skip { dups.push(h.id); } continue; }
 		seen.push(copy(bl));
+		cnt++;
+		if skip { continue; }
 		RES_ID.push(h.id);
 		RES_S.push(SN_S);
 		RES_E.push(SN_E);
@@ -3730,27 +4203,32 @@ fn search_text(q const byte[:], k int, mc int, page int) byte[>..] {
 		res.append("--- ");
 		res.append(ekey(h.id));
 		res.append(body[..]);
-		cnt += 1;
 	}
+	if pg > 1 && res.len == 0 { return str("(no more matches)"); }
 	let rest = hits.len - j;
 	if rest > 0 || dups.len > 0 {
 		if res.len > 0 { res.push('\n'); }
 		res.append("[");
 		if dups.len > 0 {
-			res.append("same lines also in:");
-			for d in dups { res.push(' '); res.append(ekey(d)); }
+			if focus && dups.len > 1 { format(res, "+", dups.len, " same lines, full=true for keys"); } else {
+				res.append("same lines also in:");
+				for d in dups { res.push(' '); res.append(ekey(d)); }
+			}
 			if rest > 0 { res.append("; "); }
 		}
 		if rest > 0 {
 			res.append("+");
 			format(res, rest);
-			res.append(if cnt == 0 && pg == 1 { " weak matches: " } else { " more: " });
+			res.append(if cnt == 0 && pg == 1 { " weak matches" } else { " more" });
 			var shown = 0;
 			var m = j;
-			while m < hits.len && shown < 8 { if shown > 0 { res.append(" · "); } res.append(ekey(hits[m].id)); shown += 1; m += 1; }
-			if rest > shown { res.append(" …"); }
+			if !focus {
+				res.append(": ");
+				while m < hits.len && shown < 8 { if shown > 0 { res.append(" · "); } res.append(ekey(hits[m].id)); shown += 1; m += 1; }
+				if rest > shown { res.append(" …"); }
+			}
 			res.append("; page=");
-			format(res, if cnt == 0 && pg == 1 { 2 } else { pg + 1 });
+			format(res, pg + 1);
 		}
 		res.append("]");
 	}
@@ -3826,7 +4304,7 @@ fn slice_lines(txt const byte[:], spec const byte[:], out byte[>..]&) bool {
 	true
 }
 var GREP_HIT = false;
-fn grep_route(q const byte[:], ex const byte[:]) int {
+fn grep_route(q const byte[:], ex const byte[:]) byte[>..] {
 	var words byte[>..][>..] = [];
 	var i = 0;
 	while i < q.len {
@@ -3859,8 +4337,8 @@ fn grep_route(q const byte[:], ex const byte[:]) int {
 		}
 	}
 	GREP_HIT = false;
-	if best < 0 { return 0; }
 	var out byte[>..] = [];
+	if best < 0 { return out; }
 	var shown = 0;
 	for id in 0..ENTRIES.len {
 		if shown >= 30 { break; }
@@ -3874,7 +4352,7 @@ fn grep_route(q const byte[:], ex const byte[:]) int {
 				out.push(':');
 				format(out, no);
 				out.push(':');
-				out.append(ln[..min(ln.len, 200)]);
+				out.append(ln[..utf8_floor(ln, min(ln.len, 200))]);
 				out.push('\n');
 				shown += 1;
 			}
@@ -3885,9 +4363,10 @@ fn grep_route(q const byte[:], ex const byte[:]) int {
 	var le byte[>..] = [];
 	lower_into(ex, le);
 	GREP_HIT = find(lo[..], le[..]) >= 0;
-	out.len
+	out
 }
 fn run_bench(tsv const byte[:]) {
+	let dump = env_int("ATEX_BENCH_TEXT", 0) == 1;
 	var raw byte[>..] = [];
 	if !read_file(tsv, raw) { write_stderr("[atex bench] cannot read question file\n"); return; }
 	var n = 0;
@@ -3941,18 +4420,18 @@ fn run_bench(tsv const byte[:]) {
 		var tc = wr.len;
 		var th = find(wr[..], ex) >= 0;
 		if th { t_first += 1; }
-		var hop = 0;
-		while !th && hop < min(WH_ID.len, 1) {
-			let fq = file_query_text(ekey(WH_ID[hop]), entry_text(WH_ID[hop]), q, DEF_MC);
+		var fq byte[>..] = [];
+		if !th && WH_ID.len > 0 {
+			fq = file_query_text(WH_ID[0], q, DEF_MC);
 			tc += fq.len;
 			th = find(fq[..], ex) >= 0;
-			hop += 1;
 		}
 		if th { t_hit += 1; }
 		t_sum += tc;
 		let xr = exact_text(ex, DEF_K, DEF_MC, 1);
 		let xh = find(xr[..], ex) >= 0;
 		if xh { x_hit += 1; }
+		var ws = 0;
 		var wc = 0;
 		if at >= 0 {
 			var s = at;
@@ -3961,6 +4440,7 @@ fn run_bench(tsv const byte[:]) {
 			var e = at;
 			c = 0;
 			while e < fr.len { if fr[e] == '\n' { c += 1; if c > 20 { break; } } e += 1; }
+			ws = s;
 			wc = e - s;
 		}
 		n += 1;
@@ -3972,7 +4452,7 @@ fn run_bench(tsv const byte[:]) {
 		t_full += tc + (if th { 0 } else { wc });
 		let gc = grep_route(q, ex);
 		if GREP_HIT { g_first += 1; }
-		g_full += gc + (if GREP_HIT { 0 } else { wc });
+		g_full += gc.len + (if GREP_HIT { 0 } else { wc });
 		if rows.len > 0 { rows.push(','); }
 		rows.append("\n{\"query\":");
 		json::format_string(rows, q);
@@ -3992,10 +4472,15 @@ fn run_bench(tsv const byte[:]) {
 		format(rows, tc);
 		rows.append(",\"tier_has_answer\":");
 		rows.append(if th { "true" } else { "false" });
+		if dump {
+			if wc > 0 { format(rows, ",\"lines\":\"", line_of(fr, ws), "-", line_of(fr, ws + wc - 1), "\""); }
+			format(rows, ",\"file\":", json_str(fp), ",\"answer\":", json_str(ex), ",\"window\":", json_str(fr[ws..ws + wc]));
+			format(rows, ",\"search\":", json_str(res), ",\"where\":", json_str(wr), ",\"recall\":", json_str(fq), ",\"grep\":", json_str(gc));
+		}
 		rows.append("}");
 	}
 	var out byte[>..] = [];
-	out.append("{\"engine\":\"atex 0.4.9\",\"k\":");
+	out.append("{\"engine\":\"atex 0.5.0\",\"k\":");
 	format(out, DEF_K);
 	out.append(",\"max_chars\":");
 	format(out, DEF_MC);
@@ -4740,7 +5225,7 @@ fn run_args(av const byte[>..][:], from int, dir0 const byte[:]) int {
 // this machine. release_pub() is the hex key `atex release-key` prints; while it is empty this build never updates.
 // There is no way to change the key at run time: an MCP config can set environment variables.
 fn release_pub() const byte[:] { "cc881aab89d53b2572549501f238ec280b640580f1820f36bd15a6db235eaa36" }
-fn atex_version() const byte[:] { "0.4.9" }
+fn atex_version() const byte[:] { "0.5.0" }
 var UPD_LOG byte[>..];
 fn upd_say(m const byte[:]) {
 	if UPD_LOG.len > 0 { append_file(UPD_LOG[..], str(time_ns() / 1000000000, " ", m, "\n")[..]); return; }
@@ -5025,6 +5510,7 @@ fn run_shell_tool(av const byte[>..][:], at int, dir0 const byte[:]) int {
 	var mc = -1;
 	var page = 1;
 	var exact = false;
+	var full = false;
 	var scope byte[>..] = [];
 	var lines byte[>..] = [];
 	var query byte[>..] = [];
@@ -5056,6 +5542,9 @@ fn run_shell_tool(av const byte[>..][:], at int, dir0 const byte[:]) int {
 			if cmd != "search" { return shell_fail(cmd, str("unknown option: ", a)[..]); }
 			if !shell_opt_num(cmd, a, av[i + 1], 1, page) { return 2; }
 			i += 2;
+		} else if a == "--full" && cmd == "search" {
+			full = true;
+			i += 1;
 		} else if a == "--exact" {
 			if cmd != "search" { return shell_fail(cmd, str("unknown option: ", a)[..]); }
 			exact = true;
@@ -5126,11 +5615,11 @@ fn run_shell_tool(av const byte[>..][:], at int, dir0 const byte[:]) int {
 		write_stderr(str("[atex ", cmd, "] ERROR: failed to load or create index.json\n")[..]);
 		return 1;
 	}
-	kb_refresh();
+	if !kb_refresh() { return 1; }
 	kb_sweep();
 	if cmd == "search" {
 		let nmc = if mc >= 0 { mc } else { DEF_MC };
-		let res = if exact { exact_text(pos[..], k, nmc, page) } else { search_text(pos[..], k, nmc, page) };
+		let res = if exact { exact_text(pos[..], k, nmc, page) } else { search_text(pos[..], k, nmc, page, full) };
 		return shell_emit(res[..]);
 	}
 	if cmd == "where" { return shell_emit(where_text(pos[..], k, scope[..])[..]); }
@@ -5152,11 +5641,11 @@ fn run_shell_tool(av const byte[>..][:], at int, dir0 const byte[:]) int {
 	if cmd == "recall" {
 		if kfind(pos[..]) < 0 || ENTRIES[kfind(pos[..])].len == 0 { return shell_emit("(not found)"); }
 		let id = kfind(pos[..]);
-		let txt = entry_text(id);
 		if query.len > 0 {
 			let nmc = if mc >= 0 { mc } else { DEF_MC };
-			return shell_emit(file_query_text(pos[..], txt, query[..], nmc)[..]);
+			return shell_emit(file_query_text(id, query[..], nmc)[..]);
 		}
+		let txt = entry_text(id);
 		if lines.len > 0 {
 			var sl byte[>..] = [];
 			if !slice_lines(txt, lines[..], sl) { return shell_fail(cmd, "lines must be \"a-b\" with 1 <= a <= b"); }
@@ -5216,19 +5705,23 @@ fn main() {
 	var proj byte[>..] = [];
 	var cmd byte[>..] = [];
 	var prune_sess = false;
+	var scoped = false;
 	var i = 1;
 	while i < av.len {
 		let a = av[i];
 		if a == "--version" || a == "-v" {
-			write_stdout("atex 0.4.9 (gold/helium-native)\n");
+			write_stdout("atex 0.5.0 (gold/helium-native)\n");
 			flush_stdout();
 			return;
 		} else if a == "--help" || a == "-h" || a == "help" {
-			write_stdout("atex 0.4.9 (gold/helium-native)\nUsage:\n  atex [serve] [--atex-dir <dir>]     Run MCP stdio server\n  atex init [project_dir] [--atex-dir <dir>]  Index project docs & code into KB\n  atex forget <key> [--atex-dir <dir>]  Remove an entry from the KB\n  atex compact [--prune-sessions] [--atex-dir <dir>]  Reclaim dead page bytes and optionally cap oversized session logs\n  atex install [--atex-dir <dir>] [--lean-startup] [--no-compact-window]  Wire Claude Code, Cursor, Windsurf, Gemini, Codex, Grok\n  atex uninstall                      Remove the wiring; knowledge bases stay\n  atex doctor                         Check the wiring\n  atex replay [projects_dir]          Model what each setting would have saved on your own Claude Code sessions\n  atex run \"<task>\" [--cut <tokens>] [--parts <n>] [--check \"<command>\"] [--allow-all] [-- <claude flags>]  Run a task in Claude Code in small parts, cutting context between them; --check runs your test command after every edit\n  atex stats [--atex-dir <dir>]       Print knowledge base statistics\n  atex search <query> [--k N] [--max-chars N] [--page N] [--exact] [--atex-dir <dir>]  Search the knowledge base\n  atex where <query> [--k N] [--path <prefix>] [--atex-dir <dir>]  Find which files hold a query\n  atex recall <key> [--query <words>] [--lines a-b] [--max-chars N] [--atex-dir <dir>]  Print one entry, or only the matching lines\n  atex remember <key> [--text <fact> | --file <path>] [--atex-dir <dir>]  Save a fact; stdin is used when neither is set\n  atex keys [--prefix <prefix>] [--max N] [--atex-dir <dir>]  List knowledge base keys\n  atex bench <questions.tsv>          Measure answer recall and output size vs whole-file reads\n  atex update [--check] [--off | --on]  Install the newest signed release (atex serve checks once a day unless --off)\n  atex --selftest                     Run end-to-end TexGrid & byte-page self-test\n");
+			write_stdout("atex 0.5.0 (gold/helium-native)\nUsage:\n  atex [serve] [--atex-dir <dir>]     Run MCP stdio server\n  atex init [project_dir] [--repo] [--atex-dir <dir>]  Index a project, optionally under its folder name\n  atex forget <key> [--atex-dir <dir>]  Remove an entry from the KB\n  atex compact [--prune-sessions] [--atex-dir <dir>]  Reclaim dead page bytes and optionally cap oversized session logs\n  atex install [--atex-dir <dir>] [--lean-startup] [--no-compact-window]  Wire Claude Code, Cursor, Windsurf, Gemini, Codex, Grok\n  atex uninstall                      Remove the wiring; knowledge bases stay\n  atex doctor                         Check the wiring\n  atex replay [projects_dir]          Model what each setting would have saved on your own Claude Code sessions\n  atex run \"<task>\" [--cut <tokens>] [--parts <n>] [--check \"<command>\"] [--allow-all] [-- <claude flags>]  Run a task in Claude Code in small parts, cutting context between them; --check runs your test command after every edit\n  atex stats [--atex-dir <dir>]       Print knowledge base statistics\n  atex search <query> [--k N] [--max-chars N] [--page N] [--exact] [--full] [--atex-dir <dir>]  Search the knowledge base\n  atex where <query> [--k N] [--path <prefix>] [--atex-dir <dir>]  Find files or use \"callers NAME ...\" with --path file.gold\n  atex recall <key> [--query <words>] [--lines a-b] [--max-chars N] [--atex-dir <dir>]  Print one entry, or only the matching lines\n  atex remember <key> [--text <fact> | --file <path>] [--atex-dir <dir>]  Save a fact; stdin is used when neither is set\n  atex keys [--prefix <prefix>] [--max N] [--atex-dir <dir>]  List knowledge base keys\n  atex bench <questions.tsv>          Measure answer recall and output size vs whole-file reads\n  atex update [--check] [--off | --on]  Install the newest signed release (atex serve checks once a day unless --off)\n  atex --selftest                     Run end-to-end TexGrid & byte-page self-test\n");
 			flush_stdout();
 			return;
 		} else if a == "--selftest" || a == "selftest" {
 			exit(run_selftest());
+		} else if cmd == "init" && a == "--repo" {
+			scoped = true;
+			i += 1;
 		} else if a == "--no-compact-window" {
 			NO_WINDOW = true;
 			i += 1;
@@ -5272,7 +5765,7 @@ fn main() {
 	if dir.len == 0 { resolve_default_dir(dir); }
 	if cmd == "init" {
 		if proj.len == 0 { proj.append("."); }
-		run_init(proj[..], dir[..]);
+		run_init(proj[..], dir[..], scoped);
 		return;
 	}
 	if cmd == "install" {
@@ -5294,6 +5787,7 @@ fn main() {
 		if !kb_begin() { write_stderr("[atex forget] knowledge base is busy or read-only\n"); exit(1); }
 		let fk = forget_kb_entry(proj[..]);
 		kb_unlock();
+		if !WRITE_OK { write_stderr("[atex forget] could not save index\n"); exit(1); }
 		if fk.len == 0 { write_stderr(str("[atex forget] not found: ", proj, "\n")[..]); exit(1); }
 		write_stdout(str("forgot ", fk, "\n")[..]);
 		flush_stdout();
@@ -5327,14 +5821,14 @@ fn main() {
 			var out byte[>..] = [];
 			out.append("{\"jsonrpc\":\"2.0\",");
 			write_id(out, d, id_node);
-			out.append(",\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"atex-gold\",\"version\":\"0.4.9\"}}}\n");
+			out.append(",\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"atex-gold\",\"version\":\"0.5.0\"}}}\n");
 			write_stdout(out[..]);
 			flush_stdout();
 		} else if m == "tools/list" {
 			var out byte[>..] = [];
 			out.append("{\"jsonrpc\":\"2.0\",");
 			write_id(out, d, id_node);
-			out.append(",\"result\":{\"tools\":[{\"name\":\"atex_search\",\"description\":\"Keyword search over the local atex knowledge base. Returns each matching key with a line range, the best-matching lines, and an also: list of every other matching line number. A footer enumerates all remaining matching keys; pass page=N for the next set. exact=true scans all stored text for a literal case-insensitive string and returns key:line rows. Try it before reading whole files.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search keywords\"},\"k\":{\"type\":\"integer\",\"default\":3},\"max_chars\":{\"type\":\"integer\",\"default\":600},\"page\":{\"type\":\"integer\",\"default\":1},\"exact\":{\"type\":\"boolean\",\"default\":false}},\"required\":[\"query\"]}},{\"name\":\"atex_where\",\"description\":\"Find which files hold something. Call this before reading whole files: it returns ranked file keys with matching line numbers and one best line each, always current with the files on disk. Follow up with atex_recall(key, query) for just the matching lines in one file.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\",\"default\":3},\"path\":{\"type\":\"string\",\"description\":\"Only files under this folder\"}},\"required\":[\"query\"]}},{\"name\":\"atex_recall\",\"description\":\"Exact-key lookup in the atex knowledge base. Returns the stored text, or the line range given by lines=a-b (as shown by atex_search). Truncated output names the exact remaining line range.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"max_chars\":{\"type\":\"integer\",\"default\":2400},\"lines\":{\"type\":\"string\",\"description\":\"Line range a-b\"},\"query\":{\"type\":\"string\",\"description\":\"Return only the lines in this entry that match\"}},\"required\":[\"key\"]}},{\"name\":\"atex_remember\",\"description\":\"Persist a learned fact to the atex knowledge base under namespace manual::.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"key\",\"text\"]}},{\"name\":\"atex_forget\",\"description\":\"Delete an entry from the atex knowledge base by key.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}},\"required\":[\"key\"]}},{\"name\":\"atex_list_keys\",\"description\":\"List keys in the atex KB matching a prefix.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\",\"default\":\"\"},\"max\":{\"type\":\"integer\",\"default\":50}}}},{\"name\":\"atex_stats\",\"description\":\"Get atex KB statistics and unbiased context tracker report path for the current conversation.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}\n");
+			out.append(",\"result\":{\"tools\":[{\"name\":\"atex_search\",\"description\":\"Search local entries before reading files. Returns excerpts, line numbers and the next page. Set full=true for wider context and duplicate keys, exact=true for literal matches.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search keywords\"},\"k\":{\"type\":\"integer\",\"default\":3},\"max_chars\":{\"type\":\"integer\",\"default\":600},\"page\":{\"type\":\"integer\",\"default\":1},\"full\":{\"type\":\"boolean\",\"default\":false},\"exact\":{\"type\":\"boolean\",\"default\":false}},\"required\":[\"query\"]}},{\"name\":\"atex_where\",\"description\":\"Find files, then atex_recall(key, query). For direct callers use query='callers NAME ...' with the indexed .gold or .amni path.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\",\"default\":3},\"path\":{\"type\":\"string\",\"description\":\"Folder prefix or exact caller file\"}},\"required\":[\"query\"]}},{\"name\":\"atex_recall\",\"description\":\"Exact-key lookup in the atex knowledge base. Returns the stored text, or the line range given by lines=a-b (as shown by atex_search). Truncated output names the exact remaining line range.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"max_chars\":{\"type\":\"integer\",\"default\":2400},\"lines\":{\"type\":\"string\",\"description\":\"Line range a-b\"},\"query\":{\"type\":\"string\",\"description\":\"Return only the lines in this entry that match\"}},\"required\":[\"key\"]}},{\"name\":\"atex_remember\",\"description\":\"Persist a learned fact to the atex knowledge base under namespace manual::.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"key\",\"text\"]}},{\"name\":\"atex_forget\",\"description\":\"Delete an entry from the atex knowledge base by key.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}},\"required\":[\"key\"]}},{\"name\":\"atex_list_keys\",\"description\":\"List keys in the atex KB matching a prefix.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\",\"default\":\"\"},\"max\":{\"type\":\"integer\",\"default\":50}}}},{\"name\":\"atex_stats\",\"description\":\"Get atex KB statistics and unbiased context tracker report path for the current conversation.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}\n");
 			write_stdout(out[..]);
 			flush_stdout();
 		} else if m == "ping" {
@@ -5353,7 +5847,7 @@ fn main() {
 			flush_stdout();
 			break;
 		} else if m == "tools/call" {
-			kb_refresh();
+			if !kb_refresh() { send_err(d, id_node, -32000, "cannot refresh knowledge base"); line.clear(); continue; }
 			kb_sweep();
 			let p = json::member(d, root, "params");
 			let tname, _ = json::as_string(d, json::member(d, p, "name"));
@@ -5373,8 +5867,9 @@ fn main() {
 				let mc = if okm2 { mc2 } else if okm { mv } else { DEF_MC };
 				let pv, okp = json::as_i64(d, json::member(d, args_node, "page"));
 				let xv, okx = json::as_bool(d, json::member(d, args_node, "exact"));
+				let full, okf = json::as_bool(d, json::member(d, args_node, "full"));
 				let pg = if okp { pv } else { 1 };
-				let res = if okx && xv { exact_text(q, k, mc, pg) } else { search_text(q, k, mc, pg) };
+				let res = if okx && xv { exact_text(q, k, mc, pg) } else { search_text(q, k, mc, pg, okf && full) };
 				send_ok_text(d, id_node, res[..], false);
 			} else if tname == "atex_recall" {
 				let key, _ = json::as_string(d, json::member(d, args_node, "key"));
@@ -5386,13 +5881,13 @@ fn main() {
 					send_err(d, id_node, -32602, "tool atex_recall invalid input: invalid key");
 				} else if kfind(key) < 0 || ENTRIES[kfind(key)].len == 0 {
 					send_ok_text(d, id_node, "(not found)", true);
+				} else if okq && qv.len > 0 {
+					let res = file_query_text(kfind(key), qv, if okm { mv } else { DEF_MC });
+					send_ok_text(d, id_node, res[..], false);
 				} else {
 					let id = kfind(key);
 					let txt = entry_text(id);
-					if okq && qv.len > 0 {
-						let res = file_query_text(key, txt, qv, if okm { mv } else { DEF_MC });
-						send_ok_text(d, id_node, res[..], false);
-					} else if okl && lv.len > 0 {
+					if okl && lv.len > 0 {
 						var res byte[>..] = [];
 						var sl byte[>..] = [];
 						if slice_lines(txt, lv, sl) {

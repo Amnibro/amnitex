@@ -81,7 +81,7 @@ On 20 long Claude Code sessions (`37,242` requests, `6,606M` logged input tokens
 | **`atex full + /clear +80K` (state handoff)** | **50.5%** | **44.3%** | **41.6%** | 725 |
 | `550K window` (why giant windows hurt) | −74.2% | −52.1% | −42.1% | 107 |
 
-- **This is a model, not a live run.** Run `atex replay` to see your own numbers. Heldout lookup accuracy (`atex bench bench/lookup_heldout.tsv`) is measured live: `10/10` exact hits in `8,579` chars vs. `374,623` chars for whole-file reads (`97.7%` smaller), and `201/201` unit and hook checks pass.
+- **Replay estimates potential savings.** Run `atex replay` for a model based on your own logs. For retrieval measurements, compare `atex bench bench/lookup_heldout.tsv` on the same indexed snapshot. Exact search gets the answer string as input. Keyword search gets the question. The default report counts bytes, and the [token comparison](bench/context.md) includes follow-up reads.
 - **Cost** counts input only and uses Anthropic prompt-cache ratios: cache reads at `0.05×`, cache writes at `1.25×` (5m) or `2×` (1h), and an `8K`-token compaction summary at `5×` per compaction. Subscription limits are not published, so your limit may move differently.
 - **Why `290K` beats `550K`:** Letting dead turns accumulate to `500K+` across 24-call chains inflates cache reads (`−74.2%` input). Tuning the 1M-model default window to `290,000` (`~257K` trigger) cuts compactions `444 -> 264` (`−40.5%`) while still saving `24.5%` input and `24.2%` cost automatically.
 
@@ -147,13 +147,25 @@ Every unique word, symbol and compound identifier (`snake_case`, `dotted.names`,
 
 Every stored byte stays reachable from a search result:
 
-- **Complete enumeration.** `atex_search` ranks every entry containing a query nonce. Confident matches show as snippets; a footer lists every remaining matching key and the `page=N` that returns them. Nothing is dropped by a threshold.
-- **Every match location.** Each snippet shows its line range plus `also: L120 L340 (+n)`, the other lines in that entry that match.
+- **Paging.** `atex_search` shows confident results first. Follow the footer’s `page=N` even when the first page has no strong match. Use `full=true` or `atex search --full` to show duplicate keys, wider snippets and a preview of the next matches.
+- **Line references.** Each snippet shows its line range. `also: L120,340 (+n)` points to other matching lines and counts additional matches. Set `ATEX_FULL_CONTEXT=1` to expand search previews, folder summaries and query recall.
 - **Line-range recall.** `atex_recall(key, lines="a-b")` returns exactly those lines. Truncated recalls end with the precise remaining range (`rest: lines="58-212"`).
 - **Exact mode.** `atex_search(query, exact=true)` scans all stored text for the literal string (case-exact matches first, then case-insensitive) and returns `key:Ln: line` rows, windowed around the match, paged by whole rows.
 - **Phrase nonces.** Adjacent query words are joined (`key score` → `key_score`, `keyscore`) and used when that compound exists in the vocabulary.
 
 Ranking: IDF weights over exact nonces, a passage re-rank (query terms found within ±1 line), a bonus for definition lines, plural/`-ies`/`-ed`/`-er` stemming, a code-vocabulary map (directory→dir, environment→env, python→py …), phrase nonces, confidence ordering, line-range snippets, and generated `.amni` files skipped when their `.gold` source is present.
+
+### Hybrid lookup
+
+For a shared knowledge base, run `atex init --repo /path/to/myapp` to register files under `project::myapp/`. Choose distinct folder names. Automatic project discovery counts available folders toward its limit and keeps offline roots registered.
+
+AmniTex uses local Sphere ranking by default in `atex_where` and targeted `atex_recall`. It keeps the top two matching lines in order. It can promote a third line from another five-line passage using weighted term coverage and a spherical projection. Results still cite the indexed source. A related question never inherits a cached answer. Exact repeats can reuse a small in-process cache after checking the project key, query, index revision, path and current bytes.
+
+For direct callers, use `atex_where(query="callers parse build", path="src/main.gold")` or `atex where "callers parse build" --path src/main.gold`. Use the exact indexed path, including the repo prefix when present. A result like `parse L17 <- build@42` means the function defined on line 17 is called by build on line 42. Positions refer to the generated `.amni` file. Rebuild after editing Gold. This lookup covers same-file direct calls with the opening parenthesis on the same line. It skips indirect and cross-file calls.
+
+The built-in scanner labels approximate results. For compiler references set `ATEX_HC` to a trusted absolute path to a Helium compiler supporting `--query`. On Unix AmniTex also looks for `~/.local/bin/atex-hc` and `~/.local/bin/hc`. Missing or incompatible compilers fall back locally. Set `AMI_SPHERE` to an optional local Sphere concept archive. If unset, AmniTex looks under `~/ai/Amni-Ai/data/concepts/sphere.npz`. The default projection works offline without that file.
+
+Check `atex stats` for the active modes. Set `ATEX_HYBRID=0` in the server environment for the previous lookup behavior. Exact search, explicit line ranges and stored entries are unchanged. Restart existing MCP connections to load a newly installed binary.
 
 ### Find files and lines (v0.3.6)
 
@@ -231,7 +243,7 @@ While a run is going there is no interactive screen and no Remote Control, and n
 
 | Tool                          | Use when |
 |-------------------------------|-----|
-| `atex_search(query, k, max_chars, page, exact)` | Look something up before asking you to re-explain it; `page` walks the full match list, `exact=true` scans raw text |
+| `atex_search(query, k, max_chars, page, exact, full)` | Use `page` for more results, `exact=true` for literal text or `full=true` for broader keyword context |
 | `atex_recall(key, max_chars, lines, query)` | Exact key lookup, e.g. `project::src/auth.ts`; `lines="a-b"` returns a line range, `query` returns only the matching lines |
 | `atex_remember(key, text)`    | You explicitly tell it "remember that X" |
 | `atex_list_keys(prefix, max)` | Discover what is known about an area |
@@ -245,6 +257,7 @@ The same tools are shell commands, so they work in the session that installed at
 ```bash
 atex search "<words>" [--exact] [--page N]
 atex where "<words>" [--path <prefix>]
+atex where "callers parse build" --path src/main.gold
 atex recall <key> [--query "<words>" | --lines a-b]
 atex remember <key> [--text "<fact>" | --file <path>]
 atex keys [--prefix <prefix>]

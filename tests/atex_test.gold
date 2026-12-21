@@ -108,9 +108,49 @@ fn test_tiers() {
 	check("recall with query returns matching lines", has(c[..], "TOKEN_LIMIT > 7") && has(c[..], "L2-3"));
 	check("recall with no match says so", has(one(kb[..], "atex_recall", "{\"key\":\"project::pkg/auth.py\",\"query\":\"POOL_SIZE\"}")[..], "has no matching lines"));
 	let before = page_used(kb[..]);
+	let first = str(kb, "/pages/page_000000.kb.page");
+	let stamp = file_mtime(first);
 	sleep_ms(3000);
 	at_home(str(root, "/home")[..], str("init ", quote(str(root, "/src")), " --atex-dir ", quote(kb[..]))[..]);
 	check("init of an unchanged tree adds nothing", page_used(kb[..]) == before);
+	check("init skips clean pages", stamp > 0 && file_mtime(first) == stamp);
+}
+fn test_context() {
+	let kb = str(T, "/context");
+	let words = ["zircon", "umbra", "maple", "copper", "rustle", "cobalt", "orbit"];
+	var req byte[>..] = [];
+	for word, i in words { req.append(call_line(i, "atex_remember", str("{\"key\":", js(word), ",\"text\":", js(str(word, " sample")), "}"))); }
+	let q = "{\"query\":\"zircon umbra maple copper rustle cobalt orbit\",\"page\":";
+	for i in 1..5 { req.append(call_line(i + 7, "atex_search", str(q, i, "}"))); }
+	let got = rpc(kb, req);
+	check("weak first page offers page two", got.len == 11 && has(got[7], "page=2"));
+	if got.len == 11 {
+		let pages = str(got[8], got[9], got[10]);
+		for word in words { check("weak results remain reachable", has(pages, str("--- manual::", word, " "))); }
+	}
+	let dup = str(T, "/duplicates");
+	req.clear();
+	for i in 0..7 { req.append(call_line(i, "atex_remember", str("{\"key\":\"file", i, "\",\"text\":\"lilac ", if i < 4 { "one" } else { str(i) }, "\"}"))); }
+	let key = "{\"query\":\"lilac\",\"k\":2";
+	for tail, i in ["}", ",\"full\":true}", ",\"page\":2}"] { req.append(call_line(i + 7, "atex_search", str(key, tail))); }
+	let dupres = rpc(dup, req);
+	check("duplicate fixture returned", dupres.len == 10);
+	if dupres.len == 10 {
+		check("short search folds duplicate keys", has(dupres[7], "full=true") && dupres[7].len < dupres[8].len);
+		check("two distinct excerpts survive duplicate hits", has(dupres[7], "lilac one") && has(dupres[7], "lilac 4"));
+		check("page two resumes after the consumed hits", has(dupres[9], "lilac 5") && !has(dupres[9], "page=") && !has(dupres[9], "lilac 4"));
+		check("CLI full matches MCP full", run_shell(str("search lilac --k 2 --full --atex-dir ", quote(dup))) == 0 && same_out(slurp(str(T, "/so")), dupres[8]));
+	}
+	let src = str(T, "/source");
+	let path = str(src, "/probe.txt");
+	mkdirs(src);
+	put(path, "early\nlantern\nlater\n");
+	let tsv = str(T, "/probe.tsv");
+	put(tsv, str("lantern\tlantern\t", path, "\n"));
+	let cmd = str("bench ", quote(tsv), " --atex-dir ", quote(dup));
+	check("bench keeps source out of normal output", run_shell(cmd) == 0 && !has(slurp(str(T, "/so")), "early"));
+	let dump = str(T, "/measured");
+	check("bench exports text on request", run_command(str("ATEX_BENCH_TEXT=1 ", quote(BIN), " ", cmd, " > ", quote(dump))) == 0 && has(slurp(dump), "\"lines\":\"1-3\"") && has(slurp(dump), "early\\nlantern"));
 }
 fn test_fresh() {
 	let root = str(T, "/fresh");
@@ -700,6 +740,36 @@ fn test_shell() {
 	check("help lists the shell commands", run_shell("--help") == 0 && has(slurp(so[..])[..], "atex search") && has(slurp(so[..])[..], "atex remember") && has(slurp(so[..])[..], "atex keys"));
 	check("doctor prints the shell commands for this session", at_home(hm[..], "doctor") == 0 && has(slurp(str(T, "/last")[..])[..], "atex search \"<words>\"") && has(slurp(str(T, "/last")[..])[..], "atex remember"));
 }
+fn test_hybrid() {
+	let root = str(T, "/hybrid");
+	let kb = str(root, "/kb");
+	let scope = ",\"path\":\"pkg/lib.amni\"";
+	let path = str(root, "/src/pkg/lib.amni");
+	put(path, "fn target() int { 1 }\nfn invoke() int { target() + target() }\nfn decoy() { print(\"target()\"); }\n");
+	put(str(root, "/src/pkg/other.amni"), "fn target() int { 3 }\nfn different() int { target() }\n");
+	put(str(root, "/src/pkg/weak.md"), "copper valve\npump pressure\npressure valve\ncopper pipe\nbattery\npump feeds the copper valve\n");
+	tree(root);
+	let graph = where(kb, "callers target", scope);
+	check("direct callers are scoped and exclude strings", has(graph, "target L1 <- invoke@2 invoke@2") && !has(graph, "decoy") && !has(graph, "different"));
+	check("unknown symbols are explicit", has(where(kb, "callers missing", scope), "(unknown)"));
+	check("unindexed path refused", has(where(kb, "callers target", ",\"path\":\"../lib.amni\""), "indexed project path"));
+	check("caller arguments are names", has(where(kb, "callers target!", scope), "function names"));
+	check("callers via shell and MCP agree", run_shell(str("where 'callers target' --path pkg/lib.amni --atex-dir ", quote(kb))) == 0 && same_out(slurp(str(T, "/so")), graph));
+	let q = "{\"key\":\"project::pkg/weak.md\",\"query\":\"copper valve pump\"}";
+	let repeated = rpc(kb, str(call_line(1, "atex_recall", q), call_line(2, "atex_recall", q), call_line(3, "atex_recall", "{\"key\":\"project::pkg/weak.md\",\"query\":\"battery\"}")));
+	check("exact repeats agree and changed queries stay distinct", repeated.len == 3 && repeated[0][..] == repeated[1][..] && repeated[0][..] != repeated[2][..] && has(repeated[2], "battery"));
+	let swap = rpc(kb, str(call_line(1, "atex_remember", "{\"key\":\"v\",\"text\":\"v0.2.1\"}"), call_line(2, "atex_recall", "{\"key\":\"manual::v\",\"query\":\"v0.2.1\"}"), call_line(3, "atex_remember", "{\"key\":\"v\",\"text\":\"v0.2.2\"}"), call_line(4, "atex_recall", "{\"key\":\"manual::v\",\"query\":\"v0.2.2\"}")));
+	check("edits cannot reuse old evidence", swap.len == 4 && has(swap[3], "v0.2.2") && !has(swap[3], "v0.2.1"));
+	put(path, "fn target() int { 1 }\nfn edited() int { target() }\n");
+	let next = where(kb, "callers target", scope);
+	check("caller lookup refreshes edited files", has(next, "edited@2") && !has(next, "invoke@2"));
+	check("hybrid off leaves ordinary lookup", run_command(str("ATEX_HYBRID=0 ", quote(BIN), " where 'callers target' --path pkg/lib.amni --atex-dir ", quote(kb), " > ", quote(str(T, "/off")))) == 0 && !has(slurp(str(T, "/off")), "<-"));
+	let isolated = str(root, "/scoped");
+	let reg = str("init --repo ", quote(str(root, "/src/")), " --atex-dir ", quote(isolated));
+	check("scoped init is repeatable", run_shell(reg) == 0 && run_shell(reg) == 0 && has(where(isolated, "callers target", ",\"path\":\"src/pkg/lib.amni\""), "edited@2"));
+	mkdirs(str(root, "/other/src"));
+	check("same-named repository cannot take over the prefix", run_shell(str("init --repo ", quote(str(root, "/other/src")), " --atex-dir ", quote(isolated))) != 0);
+}
 fn test_versions(repo const byte[:]) {
 	run_command(str(quote(BIN[..]), " --version > ", quote(str(T, "/v")))[..]);
 	let line = slurp(str(T, "/v")[..]);
@@ -742,6 +812,53 @@ fn test_compact_and_pollution() {
 	run_command(str(quote(BIN[..]), " compact --prune-sessions --atex-dir ", quote(kb[..]), " > ", quote(str(root, "/co")))[..]);
 	let u_after = page_used(kb[..]);
 	check("compact reclaims overwritten page bytes", u_after < u_before && has(slurp(str(root, "/co")[..])[..], "[atex compact]") && has(one(kb[..], "atex_recall", "{\"key\":\"manual::churn\"}")[..], "iteration payload 24"));
+}
+fn test_page_safety() {
+	let compat = str(T, "/compat");
+	let flags = str(" --atex-dir ", quote(compat));
+	let grid = str(compat, "/index.tex");
+	check("create compatibility fixture", run_shell(str("remember signature --text seed", flags)) == 0 && run_shell(str("search seed", flags)) == 0);
+	var data = slurp(grid);
+	let stable byte[..8] = [139, 103, 249, 246, 191, 179, 200, 151];
+	let alt byte[..8] = [111, 33, 158, 197, 114, 167, 235, 244];
+	check("grid keeps the installed signature", data.len >= 32 && data[24..32] == stable[..]);
+	if data.len >= 32 {
+		for v, j in alt { data[24 + j] = v; }
+		put(grid, data);
+		check("alternate grid is reused", run_shell(str("search seed", flags)) == 0 && has(slurp(str(T, "/so")), "seed") && slurp(grid) == data);
+		data[24] = 0;
+		put(grid, data);
+		check("stale grid is rebuilt", run_shell(str("search seed", flags)) == 0 && slurp(grid)[24..32] == stable[..]);
+	}
+	let kb = str(T, "/page-test");
+	let ix = str(kb, "/index.json");
+	let pg = str(kb, "/pages/page_000000.kb.page");
+	let opt = str(" --atex-dir ", quote(kb[..]));
+	let fact = "old lantern in the fog";
+	mkdirs(str(kb, "/pages"));
+	put(ix, "{\"page_w\":7,\"page_h\":1,\"pages\":[],\"entries\":{},\"roots\":[]}");
+	for i in 0..9 { check("prepare page", run_shell(str("remember fact", i, " --text ", quote(fact), opt)) == 0); }
+	let rc = run_command(str("ATEX_PAGE_CACHE=7 ", quote(BIN), " recall manual::fact0 --query lantern", opt, " > ", quote(str(T, "/first"))));
+	check("cold query survives eviction of the first page", rc == 0 && has(slurp(str(T, "/first")), fact));
+	let idx = slurp(ix);
+	let raw = slurp(pg);
+	put(ix, str(idx, "garbage"));
+	check("invalid index cannot be overwritten", run_shell(str("remember any --text new", opt)) != 0 && slurp(ix) == str(idx, "garbage"));
+	put(ix, idx);
+	delete_file(pg);
+	check("compact rejects missing live pages", run_shell(str("compact", opt)) != 0 && slurp(ix) == idx && !file_exists(pg));
+	put(pg, raw);
+	let barrier = str(ix, ".tmp~");
+	mkdirs(barrier);
+	check("failed forget leaves the key live", run_shell(str("forget fact0", opt)) != 0 && slurp(ix) == idx);
+	check("failed compaction leaves original pages live", run_shell(str("compact", opt)) != 0 && slurp(ix) == idx && slurp(pg) == raw);
+	delete_dir(barrier);
+	let tail = str(kb, "/pages/page_000008.kb.page.tmp~");
+	mkdirs(tail);
+	let pair = rpc(kb, str(call_line(1, "atex_remember", "{\"key\":\"fact0\",\"text\":\"new\"}"), call_line(2, "atex_recall", "{\"key\":\"manual::fact0\"}")));
+	check("failed write is invisible on disk and in the next request", pair.len == 2 && pair[1] == fact && slurp(ix) == idx);
+	delete_dir(tail);
+	check("a successful retry publishes only the replacement", run_shell(str("remember fact0 --text new", opt)) == 0 && run_shell(str("compact", opt)) == 0 && one(kb, "atex_recall", "{\"key\":\"manual::fact0\"}") == "new");
 }
 fn test_gears() {
 	let root = str(T, "/gears");
@@ -903,9 +1020,14 @@ fn test_gears() {
 	mkdirs(str(jrepo, "/.git")[..]);
 	put(str(jrepo, "/src/warp.amni")[..], "pub fn compute_warp_drive(power int) int {\n    return power * 9;\n}\n");
 	let jkb = str(root, "/jitkb");
+	var stale = str("{\"pages\":[],\"entries\":{},\"roots\":[");
+	for j in 0..25 { if j > 0 { stale.push(','); } stale.append(js(str("@", root, "/missing-", j))); }
+	stale.append("]}");
+	put(str(jkb, "/index.json"), stale);
 	write_file(hi[..], str("{\"session_id\":\"js1\",\"source\":\"startup\",\"cwd\":", js(jrepo[..]), "}")[..]);
 	run_command(str("ATEX_JIT_TMP=1 ", quote(BIN[..]), " hook start --atex-dir ", quote(jkb[..]), " < ", quote(hi[..]), " > ", quote(ho[..]))[..]);
 	check("SessionStart auto-indexes uninitialized git repo under repo prefix", has(one(jkb[..], "atex_list_keys", "{\"prefix\":\"project::\"}")[..], "project::jitrepo/src/warp.amni"));
+	check("inactive roots do not block new projects and remain registered", has(slurp(str(jkb, "/index.json")), "missing-24") && has(slurp(str(jkb, "/index.json")), "/jitrepo"));
 	write_file(hi[..], str("{\"session_id\":\"js1\",\"cwd\":", js(jrepo[..]), ",\"tool_name\":\"Grep\",\"tool_input\":{\"pattern\":\"compute_warp_drive\"}}")[..]);
 	run_command(str("ATEX_JIT_TMP=1 ATEX_CTX=220000 ", quote(BIN[..]), " hook pre --atex-dir ", quote(jkb[..]), " < ", quote(hi[..]), " > ", quote(ho[..]))[..]);
 	check("high-context Grep is answered directly from JIT index with code snippet", has(slurp(ho[..])[..], "\"permissionDecision\":\"deny\"") && has(slurp(ho[..])[..], "project::jitrepo/src/warp.amni") && has(slurp(ho[..])[..], "power * 9"));
@@ -931,6 +1053,7 @@ fn main() {
 	mkdirs(T[..]);
 	PRE = fake_claude("newbin", "2.1.322");
 	test_tiers();
+	test_context();
 	test_fresh();
 	test_shared();
 	test_cursor();
@@ -940,8 +1063,10 @@ fn main() {
 	test_run();
 	test_check();
 	test_compact_and_pollution();
+	test_page_safety();
 	test_gears();
 	test_shell();
+	test_hybrid();
 	test_versions(av[2]);
 	run_command(str("rm -rf ", quote(T[..]))[..]);
 	write_stdout(str(RUNS - FAILS, " of ", RUNS, " checks passed\n")[..]);

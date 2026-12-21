@@ -7,6 +7,8 @@ description: Lossless local byte-page memory in native Gold/Helium. Call atex_wh
 
 ## Mandatory Retrieval Order
 
+Sphere helps rank related lines automatically. Verify facts against the cited source. For direct callers use `atex_where(query="callers NAME", path="repo/file.gold")` with the exact indexed Gold or Helium path. Caller line numbers use the generated .amni file. Check approximate matches before editing.
+
 1. **At the start of a turn or when resuming context:** Read the restored atex card if one was injected. Otherwise call `atex_recall` on `conv::<project>::latest_state`. Full turns, including tool output, are `conv::<project>::turn_<n>`. Recall a turn before reading a whole file.
 2. **Before reading full files:** Call `atex_where(query="...")` to find the file, then `atex_recall(key, query="...")` for just its matching lines. Use `atex_search(query="...")` or `atex_list_keys(prefix="...")` to locate exact documentation sections, architecture maps, build rules, and prior turn facts through the native Helium nonce texture LUT.
 3. **When the user teaches a persistent project fact:** Call `atex_remember(key="manual::<topic>", text="...")` so it is stored losslessly in `.atex` across sessions and AI tools.
@@ -16,6 +18,7 @@ description: Lossless local byte-page memory in native Gold/Helium. Call atex_wh
 ```bash
 atex search "<words>"
 atex where "<words>"
+atex where "callers NAME" --path repo/file.gold
 atex recall <key> --query "<words>"
 atex recall <key> --lines a-b
 atex remember <key> --text "<fact>"
@@ -27,7 +30,7 @@ atex keys --prefix <prefix>
 ## Reading Results Without Loss
 
 - Each snippet header is `--- key La-b`; `also: L.. (+n)` lists other matching lines in that entry. Fetch any of them with `atex_recall(key, lines="a-b")` instead of reading the file.
-- The footer `[+N more: k1 · k2 …; page=X]` enumerates every remaining matching entry. Call `atex_search(query, page=X)` to see them.
+- Follow `[+N more; page=X]` with `atex_search(query, page=X)`. Set `full=true` for wider snippets, duplicate keys and the next key previews. Use `atex_where` first when locating a file and `atex_recall(key, query)` if the preview lacks the answer.
 - For a literal string (identifier, error text, path), call `atex_search(query="...", exact=true)`; it returns every matching `key:Ln: line` across all stored text, paged.
 - A truncated `atex_recall` ends with `rest: lines="a-b"`; pass that range to continue.
 

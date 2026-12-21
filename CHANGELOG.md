@@ -2,7 +2,20 @@
 
 ## Unreleased
 
+## [0.5.0] — 2026-12-20
+
+### Changed
+
+- `atex init --repo /path/to/project` registers a project by folder name. Missing roots no longer consume automatic project slots. Incomplete scans keep unvisited entries.
+
+- Default lookup uses Sphere to rank additional evidence within the existing reply budget. Exact repeat queries check the current source before using cached excerpts. Set `ATEX_HYBRID=0` to disable hybrid lookup.
+- Use `atex where "callers NAME" --path file.gold` or the same query and path in `atex_where` for compact same-file Helium caller lists. A local scanner supplies labeled estimates when the compiler is unavailable.
+- Search folds redundant entries by default. Use `--full` or `full=true` to restore wider excerpts and duplicate keys.
+- Failed writes no longer publish broken page offsets. Compaction stages replacement pages before publishing the new index. Newer and older Helium builds can read both grid formats.
+
 ### Fixed
+
+- When clients start together on a new knowledge base, each writer rechecks the index under the write lock. A client can read the index created by another writer during startup.
 
 - `atex serve` memory stays bounded. Knowledge-base pages live in a 77-page cache (`ATEX_PAGE_CACHE` sets the count), a full index rebuild releases its posting buffer when it ends, `index.json` reloads reuse one buffer, and postings are stored as 32-bit ids. On a 1.2 GB knowledge base a long-running server now holds about 360 MB through repeated reloads. It used to reach 2 GB and add about 29 MB for every write by another session.
 

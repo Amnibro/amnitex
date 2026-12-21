@@ -1,0 +1,87 @@
+into measure.amni
+```amni
+import os;
+import json;
+var stream byte[>..];
+var hits bool[>..];
+var mark = "<|endoftext|>";
+fn read(p const byte[:]) byte[>..] { var s byte[>..] = []; assert(read_file(p, s)); s }
+fn field(d json::Doc&, r int, k const byte[:]) const byte[:] { let t, ok = json::as_string(d, json::member(d, r, k)); assert(ok); t }
+fn part(s const byte[:], a const byte[:]) { assert(find(s, mark) < 0); stream.append(s); stream.append(mark); hits.push(find(s, a) >= 0); }
+fn main() {
+	let av = args();
+	assert(av.len == 5);
+	let raw = read(av[1]);
+	var d = json::Doc {};
+	let root, err = json::parse(raw, d);
+	let rows = json::member(d, root, "rows");
+	let n = json::count(d, rows);
+	if av[3] == "requests" {
+		var out byte[>..] = [];
+		for i in 0..n {
+			let row = json::element(d, rows, i);
+			format(out, "{\"jsonrpc\":\"2.0\",\"id\":", i, ",\"method\":\"tools/call\",\"params\":{\"name\":\"atex_recall\",\"arguments\":{\"key\":");
+			json::format_string(out, str("project::", field(d, row, "file")));
+			out.append(",\"lines\":");
+			json::format_string(out, field(d, row, "lines"));
+			out.append("}}}\n");
+		}
+		assert(write_file(av[4], out));
+		return;
+	}
+	let replies = read(av[2]);
+	let lines = split(trim_end(replies), '\n');
+	assert(n > 0 && n == lines.len);
+	var seen byte[>..][>..] = [];
+	stream.append(mark);
+	for i in 0..n {
+		let row = json::element(d, rows, i);
+		let ans = field(d, row, "answer");
+		let file = field(d, row, "file");
+		let win = field(d, row, "window");
+		assert(ans.len > 0 && find(win, ans) >= 0);
+		var m = json::Doc {};
+		let r, _ = json::parse(lines[i], m);
+		let result = json::member(m, r, "result");
+		let t = field(m, json::element(m, json::member(m, result, "content"), 0), "text");
+		let p = find(t, "\n");
+		assert(p >= 0 && (t[p + 1..] == win || str(t[p + 1..], "\n") == win));
+		part(t[p + 1..], ans);
+		part(t, ans);
+		for name in ["grep", "search", "where", "recall"] { part(field(d, row, name), ans); }
+		var repeat = false;
+		for f in seen { if f[..] == file { repeat = true; } }
+		if repeat { part("", ans); } else {
+			seen.push(copy(file));
+			assert(!file.starts_with("/") && find(file, "..") < 0);
+			let src = read(file);
+			assert(find(src, ans) >= 0);
+			part(src, ans);
+		}
+	}
+	if av[3] == "emit" { assert(write_file(av[4], stream)); return; }
+	assert(av[3] == "report");
+	let ids = read(av[4]);
+	let txt = trim(ids);
+	assert(txt[0] == '[' && txt[txt.len - 1] == ']');
+	var sep = -1;
+	var count = 0;
+	var counts int[>..] = [];
+	for tok in split(txt[1..txt.len - 1], ',') {
+		let id, ok = parse_int(trim(tok));
+		assert(ok);
+		if sep < 0 { sep = id; } else if id == sep { counts.push(count); count = 0; } else { count++; }
+	}
+	assert(counts.len == hits.len && count == 0);
+	print("case\tdirect\trecall_lines\tgrep\tsearch\twhere\trecall_query\tunique_file\tgrep_complete\tsearch_complete\ttier_complete\tgrep_hit\tsearch_hit\ttier_hit");
+	for i in 0..n {
+		let j = i * 7;
+		let tier = hits[j + 4] || hits[j + 5];
+		var out = str(i + 1);
+		for c in counts[j..j + 7] { format(out, "\t", c); }
+		for k in 2..4 { format(out, "\t", counts[j + k] + (if hits[j + k] { 0 } else { counts[j] })); }
+		format(out, "\t", counts[j + 4] + counts[j + 5] + (if tier { 0 } else { counts[j] }), "\t", hits[j + 2], "\t", hits[j + 3], "\t", tier);
+		print(out);
+	}
+}
+```

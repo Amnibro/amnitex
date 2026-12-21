@@ -10,7 +10,7 @@ largest file size ingest will accept	524288	atex_serve.gold
 mcp protocol version reported in initialize	2024-11-05	atex_serve.gold
 backup file written before editing client config	.atex-backup	atex_serve.gold
 claude desktop config path on macOS	Library/Application Support/Claude	atex_serve.gold
-one line install command curl	curl -fsSL https://amni-scient.com/atex-install.sh	README.md
+one line install command curl	curl -fsSL https://amni-scient.com/atex-install.sh	skills/amnitex/SKILL.md
 grok plugin install trust	grok plugin install Amnibro/amnitex --trust	README.md
 flag that turns off the compact window	--no-compact-window	README.md
 tokens assumed per raw turn in the conversation benchmark	raw_turn_tok	bench_conv_lut.gold
