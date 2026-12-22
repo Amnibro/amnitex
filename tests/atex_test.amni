@@ -272,7 +272,8 @@ fn test_shared() {
 	write_file(tp2[..], "{\"type\":\"user\",\"message\":{\"content\":\"rebuild the gearbox prompt\"}}\n{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Edit\",\"input\":{\"file_path\":\"/proj/a/gear.he\"}}]}}\n{\"type\":\"user\",\"isCompactSummary\":true,\"message\":{\"content\":\"summary of old work\"}}\n");
 	write_file(sq[..], str("{\"session_id\":\"sP\",\"transcript_path\":", js(tp2[..]), ",\"cwd\":\"/proj/a\",\"trigger\":\"auto\"}")[..]);
 	run_command(str(quote(BIN[..]), " hook compact --atex-dir ", quote(kr[..]), " < ", quote(sq[..]), " > ", quote(so[..]), " 2>/dev/null")[..]);
-	check("the compact hook prints nothing", slurp(so[..]).len == 0);
+	let cr = slurp(so[..]);
+	check("the compact hook prints only the summary size limit", find(cr, "Keep the whole summary under 28,000 characters") == 0 && has(cr, "instead of copying it forward") && has(cr, "standing instructions") && cr.len < 700);
 	write_file(sq[..], "{\"session_id\":\"sP\",\"source\":\"compact\",\"cwd\":\"/proj/a\"}");
 	run_command(sr2[..]);
 	check("a turn cut by compaction comes back", has(slurp(so[..])[..], "rebuild the gearbox prompt") && has(slurp(so[..])[..], "/proj/a/gear.he") && !has(slurp(so[..])[..], "summary of old work"));

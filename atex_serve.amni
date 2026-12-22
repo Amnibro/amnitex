@@ -2980,6 +2980,7 @@ fn run_compact(prune_sess bool) {
 	write_stdout(str("[atex compact] entries ", before_ent, " -> ", ENTRIES.len, ", pages ", before_pages, " -> ", PAGES.len, ", used ", fmt(before_used as real / 1000000.0, 2), "MB -> ", fmt(after_used as real / 1000000.0, 2), "MB\n")[..]);
 	flush_stdout();
 }
+fn compact_rules() const byte[:] { "Keep the whole summary under 28,000 characters, even when the previous summary is longer. Rewrite an earlier summary instead of copying it forward: drop finished work, reference notes, API lists and file contents that can be read again, and name the file or atex key that holds them. Keep the user's requests and standing instructions, decisions, unfinished work, the current step, and exact paths, branches and commit ids.\n" }
 fn hook_stop(d json::Doc&, root int) {
 	if kb_begin() {
 		save_turn(d, root);
@@ -3594,7 +3595,7 @@ fn run_hook(kind const byte[:]) {
 	if kind == "stop" { hook_stop(d, root); }
 	else if kind == "start" { hook_start(d, root); }
 	else if kind == "prompt" { hook_prompt(d, root); }
-	else if kind == "compact" { delete_file(str(sess_state_dir(d, root, ADIR[..]), "/atex-seen.tsv")[..]); hook_stop(d, root); }
+	else if kind == "compact" { delete_file(str(sess_state_dir(d, root, ADIR[..]), "/atex-seen.tsv")[..]); hook_stop(d, root); write_stdout(compact_rules()); flush_stdout(); }
 }
 fn is_section(id int) bool {
 	let k = ekey(id);
