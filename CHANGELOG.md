@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.5.1] — 2026-12-22
+
+### Fixed
+
+- The `PreCompact` hook now asks Claude Code's summarizer to stay under 28,000 characters and to rewrite the previous summary instead of copying it forward. In one session the summary had grown from 15K to 195K characters over 107 compactions, which led to "Autocompact is thrashing".
+
 ## [0.5.0] — 2026-12-20
 
 ### Changed
