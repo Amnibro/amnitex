@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 450" width="1000" height="450" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif">
+  <rect width="1000" height="450" rx="16" fill="#0D1117"/>
+  <rect x="16" y="16" width="644" height="418" rx="12" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+  <rect x="676" y="16" width="308" height="418" rx="12" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+  <text x="40" y="54" fill="#F0F6FC" font-size="21" font-weight="700">Relative API Bill (Baseline = 100)</text>
+  <text x="40" y="76" fill="#8B949E" font-size="12">20 real Claude Code sessions · 26,009 requests · shorter bar = smaller bill</text>
+  <line x1="210" y1="108" x2="210" y2="376" stroke="#30363D" stroke-width="1"/>
+  <line x1="272.5" y1="108" x2="272.5" y2="376" stroke="#21262D" stroke-width="1"/>
+  <line x1="397.5" y1="108" x2="397.5" y2="376" stroke="#21262D" stroke-width="1"/>
+  <line x1="460" y1="108" x2="460" y2="376" stroke="#21262D" stroke-width="1"/>
+  <text x="210" y="394" fill="#8B949E" font-size="11" text-anchor="middle">0</text>
+  <text x="272.5" y="394" fill="#8B949E" font-size="11" text-anchor="middle">50</text>
+  <text x="335" y="394" fill="#C9D1D9" font-size="11" font-weight="600" text-anchor="middle">100</text>
+  <text x="397.5" y="394" fill="#8B949E" font-size="11" text-anchor="middle">150</text>
+  <text x="460" y="394" fill="#8B949E" font-size="11" text-anchor="middle">200</text>
+  <line x1="335" y1="102" x2="335" y2="376" stroke="#8B949E" stroke-width="1.5" stroke-dasharray="4,4"/>
+  <text x="335" y="96" fill="#C9D1D9" font-size="11" font-weight="600" text-anchor="middle">Baseline = 100</text>
+  <text x="198" y="130" fill="#E6EDF3" font-size="13" font-weight="600" text-anchor="end">AmniTex + /clear +80K</text>
+  <rect x="210" y="114" width="71.9" height="24" rx="5" fill="#3FB950"/>
+  <rect x="288" y="116" width="144" height="20" rx="3" fill="#161B22"/>
+  <text x="292" y="131" fill="#3FB950" font-size="13" font-weight="700">57.5  (−42.5% bill)</text>
+  <text x="198" y="168" fill="#FFFFFF" font-size="13" font-weight="700" text-anchor="end">AmniTex default (290K)</text>
+  <rect x="210" y="152" width="102.9" height="24" rx="5" fill="#FBBF24" stroke="#FFFFFF" stroke-width="1.2"/>
+  <rect x="319" y="154" width="144" height="20" rx="3" fill="#161B22"/>
+  <text x="323" y="169" fill="#FFFFFF" font-size="13" font-weight="700">82.3  (−17.7% bill)</text>
+  <text x="198" y="206" fill="#E6EDF3" font-size="13" font-weight="600" text-anchor="end">Just AmniTex</text>
+  <rect x="210" y="190" width="104.4" height="24" rx="5" fill="#F5A623"/>
+  <rect x="320" y="192" width="142" height="20" rx="3" fill="#161B22"/>
+  <text x="324" y="207" fill="#F5A623" font-size="13" font-weight="700">83.5  (−16.5% bill)</text>
+  <text x="198" y="244" fill="#C9D1D9" font-size="13" text-anchor="end">290K window only</text>
+  <rect x="210" y="228" width="115.8" height="24" rx="5" fill="#6E7681"/>
+  <rect x="331" y="230" width="128" height="20" rx="3" fill="#161B22"/>
+  <text x="335" y="245" fill="#C9D1D9" font-size="13">92.6  (−7.4% bill)</text>
+  <text x="198" y="282" fill="#C9D1D9" font-size="13" text-anchor="end">200K window only</text>
+  <rect x="210" y="266" width="121.6" height="24" rx="5" fill="#6E7681"/>
+  <rect x="337" y="268" width="128" height="20" rx="3" fill="#161B22"/>
+  <text x="341" y="283" fill="#C9D1D9" font-size="13">97.3  (−2.7% bill)</text>
+  <text x="198" y="320" fill="#C9D1D9" font-size="13" font-weight="600" text-anchor="end">Baseline (no change)</text>
+  <rect x="210" y="304" width="125" height="24" rx="5" fill="#484F58"/>
+  <text x="344" y="321" fill="#C9D1D9" font-size="13" font-weight="600">100.0  (418 resets)</text>
+  <text x="198" y="358" fill="#FF7B72" font-size="13" font-weight="700" text-anchor="end">Half compact (145K)</text>
+  <rect x="210" y="342" width="288.8" height="24" rx="5" fill="#F85149"/>
+  <text x="506" y="359" fill="#FF7B72" font-size="13" font-weight="700">231.0  (2.3× bill!)</text>
+  <text x="40" y="418" fill="#6E7681" font-size="11">2× cache-write pricing · 8K summary at 5× per compaction · modeled with atex replay (6,060M logged input)</text>
+  <text x="700" y="54" fill="#F0F6FC" font-size="19" font-weight="700">Input vs. Resets</text>
+  <text x="700" y="76" fill="#8B949E" font-size="12">Why half autocompact backfires</text>
+  <rect x="700" y="106" width="260" height="66" rx="8" fill="#0D1117" stroke="#F85149" stroke-width="1"/>
+  <text x="716" y="128" fill="#FF7B72" font-size="13" font-weight="700">Half compact (145K)</text>
+  <text x="716" y="147" fill="#C9D1D9" font-size="12">−26.6% input · 5,781 resets</text>
+  <text x="716" y="163" fill="#8B949E" font-size="11">Only 7K room above 138K post-compact</text>
+  <rect x="700" y="186" width="260" height="66" rx="8" fill="#0D1117" stroke="#F5A623" stroke-width="1"/>
+  <text x="716" y="208" fill="#F5A623" font-size="13" font-weight="700">Just AmniTex</text>
+  <text x="716" y="227" fill="#C9D1D9" font-size="12">−20.2% input · 418 resets</text>
+  <text x="716" y="243" fill="#8B949E" font-size="11">Zero extra compactions · −16.5% bill</text>
+  <rect x="700" y="266" width="260" height="66" rx="8" fill="#0D1117" stroke="#3FB950" stroke-width="1"/>
+  <text x="716" y="288" fill="#3FB950" font-size="13" font-weight="700">AmniTex + /clear +80K</text>
+  <text x="716" y="307" fill="#C9D1D9" font-size="12">−53.0% input · 818 handoffs</text>
+  <text x="716" y="323" fill="#8B949E" font-size="11">Lossless byte-page state · −42.5% bill</text>
+  <rect x="700" y="348" width="260" height="66" rx="8" fill="#21262D"/>
+  <text x="716" y="370" fill="#F0F6FC" font-size="12" font-weight="700">Takeaway</text>
+  <text x="716" y="388" fill="#C9D1D9" font-size="11">Smaller windows shrink tokens, not</text>
+  <text x="716" y="403" fill="#C9D1D9" font-size="11">cost. Summaries eat the savings.</text>
+</svg>

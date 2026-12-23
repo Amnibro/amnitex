@@ -7,13 +7,13 @@
     "url": "https://github.com/Amnibro/amnitex",
     "source": "github"
   },
-  "version": "0.5.1",
+  "version": "0.5.2",
   "websiteUrl": "https://amni-scient.com/amnitex",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Amnibro/amnitex/releases/download/v0.5.1/amnitex.mcpb",
-      "fileSha256": "09c51b0ee84f2168ecfffca4ec7c8c177961c8308d52fe53ff3c48813fcba167",
+      "identifier": "https://github.com/Amnibro/amnitex/releases/download/v0.5.2/amnitex.mcpb",
+      "fileSha256": "6d69ae1022a42c9f0aaafa528b000cae990f30a4dadb1209ce8d9e6412093823",
       "transport": {
         "type": "stdio"
       }

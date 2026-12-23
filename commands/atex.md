@@ -11,5 +11,6 @@ atex search "<words>"
 atex where "<words>"
 atex recall <key> --query "<words>"
 atex remember <key> --text "<fact>"
+atex stream [id] --sink "<rules>" --text "<chunk>" --query "<words>" --budget 257
 atex keys --prefix <prefix>
 ```

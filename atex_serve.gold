@@ -488,7 +488,7 @@ fn query_terms(q const byte[:]) QTerm[>..] {
 	}
 	terms
 }
-fn is_ephemeral_key(k const byte[:]) bool { starts_with(k, "conv::") || starts_with(k, "sess::") }
+fn is_ephemeral_key(k const byte[:]) bool { starts_with(k, "conv::") || starts_with(k, "sess::") || starts_with(k, "stream::") }
 fn wants_session(terms QTerm[>..]&) bool {
 	for ti in 0..terms.len {
 		let w = terms[ti].w[..];
@@ -1867,12 +1867,12 @@ fn start_all(d json::Doc&, root int) bool {
 	}
 	ok
 }
-fn shell_hint() const byte[:] { "Same session, from the shell (these work before MCP loads):\n  atex search \"<words>\" [--exact] [--page N]\n  atex where \"<words>\" [--path <prefix>]\n  atex where \"callers NAME ...\" --path file.gold\n  atex recall <key> [--query \"<words>\" | --lines a-b]\n  atex remember <key> [--text \"<fact>\" | --file <path>]\n  atex keys [--prefix <prefix>]\n" }
+fn shell_hint() const byte[:] { "Same session, from the shell (these work before MCP loads):\n  atex search \"<words>\" [--exact] [--page N]\n  atex where \"<words>\" [--path <prefix>]\n  atex where \"callers NAME ...\" --path file.gold\n  atex recall <key> [--query \"<words>\" | --lines a-b]\n  atex remember <key> [--text \"<fact>\" | --file <path>]\n  atex stream [id] [--sink \"<rules>\"] [--text \"<chunk>\" | --file <path>] [--query \"<words>\"] [--budget N] [--k N]\n  atex keys [--prefix <prefix>]\n" }
 fn run_doctor() {
 	var hm byte[>..] = [];
 	env("HOME", hm);
 	var fails = 0;
-	write_stdout("atex 0.5.1 (gold/helium-native)\n");
+	write_stdout("atex 0.5.2 (gold/helium-native)\n");
 	if is_dir(str(hm, "/.claude")) {
 		var raw byte[>..] = [];
 		read_file(str(hm, "/.claude/settings.json"), raw);
@@ -2864,6 +2864,14 @@ fn run_selftest() int {
 	LAST_SWEEP = 0;
 	kb_sweep();
 	tiers = tiers && find(where_text("CHANGED_VALUE", 3, "")[..], "project::tier.py") < 0;
+	kb_begin();
+	let st_ok_w = stream_append_raw("st", "PIN_RULE_77", "EVENT_ALPHA_991 critical launch code\nfiller line a\nfiller line b\n");
+	var pad_st byte[>..] = [];
+	for si in 0..40 { pad_st.append(str("rolling stream filler block ", si, " steady telemetry\n")[..]); }
+	let st_ok_w2 = stream_append_raw("st", "", pad_st[..]);
+	kb_unlock();
+	let st_win = stream_window("st", "EVENT_ALPHA_991", 128, 3);
+	let st_ok = st_ok_w && st_ok_w2 && find(st_win[..], "PIN_RULE_77") >= 0 && find(st_win[..], "EVENT_ALPHA_991") >= 0 && find(st_win[..], "[TAIL]") >= 0;
 	var rm byte[>..] = [];
 	if conc {
 		rm.append("rm -rf ");
@@ -2874,12 +2882,12 @@ fn run_selftest() int {
 		rm.push('"');
 	}
 	run_command(rm[..]);
-	if ok && renewed && (intact == writers || !conc) && unlocked && tiers {
-		write_stdout(str("[atex selftest] PASS (gold/helium-native, recall=1/1, exact_match=true, concurrent=", if conc { str(intact, "/", writers) } else { str("skipped, no POSIX shell") }, ", tiers=true)\n")[..]);
+	if ok && renewed && (intact == writers || !conc) && unlocked && tiers && st_ok {
+		write_stdout(str("[atex selftest] PASS (gold/helium-native, recall=1/1, exact_match=true, concurrent=", if conc { str(intact, "/", writers) } else { str("skipped, no POSIX shell") }, ", tiers=true, stream=true)\n")[..]);
 		flush_stdout();
 		0
 	} else {
-		write_stderr(str("[atex selftest] FAIL recall=", ok, " overwrite=", renewed, " concurrent=", intact, "/", writers, " unlocked=", unlocked, " tiers=", tiers, "\n")[..]);
+		write_stderr(str("[atex selftest] FAIL recall=", ok, " overwrite=", renewed, " concurrent=", intact, "/", writers, " unlocked=", unlocked, " tiers=", tiers, " stream=", st_ok, "\n")[..]);
 		1
 	}
 }
@@ -4486,7 +4494,7 @@ fn run_bench(tsv const byte[:]) {
 		rows.append("}");
 	}
 	var out byte[>..] = [];
-	out.append("{\"engine\":\"atex 0.5.1\",\"k\":");
+	out.append("{\"engine\":\"atex 0.5.2\",\"k\":");
 	format(out, DEF_K);
 	out.append(",\"max_chars\":");
 	format(out, DEF_MC);
@@ -4871,8 +4879,10 @@ fn run_replay(dir0 const byte[:]) {
 	pols.push(rp_gear_pol("atex full + /clear +80K", 0, 5, 15, 80));
 	pols.push(rp_gear_pol("atex gears + 400K window", 370, 3, 0, 0));
 	pols.push(rp_gear_pol("atex gears + 550K window", 520, 3, 0, 0));
+	pols.push(rp_pol("compact at 145K (half 290K)", 0, 0, 145, 0, 0, 0));
 	pols.push(rp_pol("compact at 200K", 0, 0, 200, 0, 0, 0));
 	pols.push(rp_pol("compact at 250K", 0, 0, 250, 0, 0, 0));
+	pols.push(rp_pol("compact at 290K", 0, 0, 290, 0, 0, 0));
 	pols.push(rp_pol("compact at 300K", 0, 0, 300, 0, 0, 0));
 	pols.push(rp_pol("cap Bash 2K", 2, 1, 0, 0, 0, 0));
 	pols.push(rp_pol("cap Bash+MCP+web 2K", 2, 3, 0, 0, 0, 0));
@@ -5231,7 +5241,7 @@ fn run_args(av const byte[>..][:], from int, dir0 const byte[:]) int {
 // this machine. release_pub() is the hex key `atex release-key` prints; while it is empty this build never updates.
 // There is no way to change the key at run time: an MCP config can set environment variables.
 fn release_pub() const byte[:] { "cc881aab89d53b2572549501f238ec280b640580f1820f36bd15a6db235eaa36" }
-fn atex_version() const byte[:] { "0.5.1" }
+fn atex_version() const byte[:] { "0.5.2" }
 var UPD_LOG byte[>..];
 fn upd_say(m const byte[:]) {
 	if UPD_LOG.len > 0 { append_file(UPD_LOG[..], str(time_ns() / 1000000000, " ", m, "\n")[..]); return; }
@@ -5488,6 +5498,188 @@ fn run_release(av byte[:][:], i int) int {
 	write_stdout(str("signed ", av[i + 2], " -> ", av[i + 2], ".sig\n")[..]);
 	0
 }
+fn stream_ckey(sid const byte[:], idx int) byte[>..] { str("stream::", sid, "::c_", idx) }
+fn stream_count(sid const byte[:]) int {
+	if kfind(stream_ckey(sid, 0)[..]) < 0 { return 0; }
+	var hi = 1;
+	while kfind(stream_ckey(sid, hi)[..]) >= 0 { hi = hi * 2; }
+	var lo = hi / 2;
+	while lo + 1 < hi {
+		let mid = (lo + hi) / 2;
+		if kfind(stream_ckey(sid, mid)[..]) >= 0 { lo = mid; } else { hi = mid; }
+	}
+	lo + 1
+}
+fn stream_append_raw(sid const byte[:], sink const byte[:], text const byte[:]) bool {
+	let p0 = max(0, PAGES.len - 1);
+	if sink.len > 0 { put_kb_entry_mem(str("stream::", sid, "::sink")[..], sink, sink.len, false); }
+	var seq = stream_count(sid);
+	var cum = if seq > 0 { ENTRIES[kfind(stream_ckey(sid, seq - 1)[..])].src_bytes } else { 0 };
+	var pos = 0;
+	var added = 0;
+	var cur_p = if PAGES.len > 0 { PAGES.len - 1 } else { -1 };
+	while pos < text.len {
+		var end = min(text.len, pos + 1024);
+		if end < text.len {
+			var cut = end;
+			while cut > pos + 512 && text[cut - 1] != '\n' { cut -= 1; }
+			end = if cut > pos + 512 { cut } else { end };
+		}
+		let sl = text[pos..end];
+		cum += sl.len;
+		put_kb_entry_mem(stream_ckey(sid, seq)[..], sl, cum, false);
+		let np = PAGES.len - 1;
+		if cur_p >= 0 && np != cur_p && PDIRTY[cur_p] { write_page(cur_p); trim_pages(); }
+		cur_p = np;
+		seq += 1;
+		pos = end;
+		added += 1;
+	}
+	for p in p0..PAGES.len { if PDIRTY[p] { write_page(p); } }
+	if sink.len > 0 || added > 0 { flush_index(); }
+	trim_pages();
+	WRITE_OK
+}
+fn stream_best_line(txt const byte[:], terms QTerm[>..]&, cap int, out byte[>..]&) {
+	out.clear();
+	var st int[>..] = [];
+	var sc uint[>..] = [];
+	var df bool[>..] = [];
+	scan_lines(txt, terms, st, sc, df);
+	if sc.len == 0 { return; }
+	var best_j = 0;
+	var best_v = -1;
+	for j in 0..sc.len {
+		let v = if sc[j] != 0 { line_value(terms, st, sc, df, j) } else { -1 };
+		if v > best_v { best_v = v; best_j = j; }
+	}
+	let a = st[best_j];
+	var b = min(st[best_j + 1], txt.len);
+	while b > a && (txt[b - 1] == '\n' || txt[b - 1] == '\r') { b -= 1; }
+	let sl = txt[a..b];
+	out.append(if sl.len > cap { sl[..cap] } else { sl });
+}
+fn stream_window(sid const byte[:], query const byte[:], budget_tok int, k_ev int) byte[>..] {
+	let btok = max(32, budget_tok);
+	let max_b = btok * 4;
+	let sk_id = kfind(str("stream::", sid, "::sink")[..]);
+	let sink_raw const byte[:] = if sk_id >= 0 && ENTRIES[sk_id].len > 0 { entry_text(sk_id) } else { "" };
+	let sink_cap = max_b / 4;
+	let sink_full_len = sink_raw.len;
+	let sink_sl = str(if sink_raw.len > sink_cap { sink_raw[..sink_cap] } else { sink_raw });
+	let n = stream_count(sid);
+	let tot_b = (if n > 0 { ENTRIES[kfind(stream_ckey(sid, n - 1)[..])].src_bytes } else { 0 }) + sink_full_len;
+	let tot_tok = (tot_b + 3) / 4;
+	let rem_b = max(32, max_b - sink_sl.len);
+	let want_ev = query.len > 0 && k_ev > 0 && n > 1;
+	let ev_cap = if want_ev { rem_b / 2 } else { 0 };
+	let min_tail = rem_b - ev_cap;
+	var tail_first = n;
+	var tacc = 0;
+	while tail_first > 0 && tacc < min_tail {
+		tail_first -= 1;
+		let cid = kfind(stream_ckey(sid, tail_first)[..]);
+		tacc += if cid >= 0 { ENTRIES[cid].len } else { 0 };
+	}
+	var ev_buf byte[>..] = [];
+	var nhits = 0;
+	if ev_cap > 0 && tail_first > 0 {
+		if !GBUILT { build_grid(); }
+		var terms = query_terms(query);
+		let pfx = str("stream::", sid, "::c_");
+		var c_ids int[>..] = [];
+		var c_seq int[>..] = [];
+		var c_sc int[>..] = [];
+		var pos_map dictionary<uint, int>;
+		var ids int[>..] = [];
+		let nent = ENTRIES.len + 1;
+		for ti in 0..terms.len {
+			let wt = weigh_term(terms, ti, nent, ids);
+			if wt == 0 { continue; }
+			for id, j in ids {
+				if (j > 0 && id == ids[j - 1]) || ENTRIES[id].len == 0 { continue; }
+				let ek = ekey(id);
+				if !starts_with(ek, pfx[..]) { continue; }
+				let sq = digits_or(ek[pfx.len..], -1);
+				if sq < 0 || sq >= tail_first { continue; }
+				let key_u = (id + 1) as uint;
+				if contains(pos_map, key_u) {
+					let ix = get(pos_map, key_u, 0);
+					c_sc[ix] += wt;
+				} else {
+					let ix = c_ids.len;
+					insert(pos_map, key_u, ix);
+					c_ids.push(id);
+					c_seq.push(sq);
+					c_sc.push(wt);
+				}
+			}
+		}
+		var ord int[>..] = [];
+		for ix in 0..c_ids.len { ord.push(ix); }
+		sort(ord[..]) { a, b => c_sc[a] > c_sc[b] || (c_sc[a] == c_sc[b] && c_seq[a] < c_seq[b]) };
+		let nre = min(ord.len, 32);
+		var scr byte[>..] = [];
+		for r in 0..nre {
+			let ix = ord[r];
+			let sn = snippet(entry_text(c_ids[ix]), terms, 257, scr, true);
+			c_sc[ix] = sn * 2 + c_sc[ix];
+		}
+		sort(ord[..nre]) { a, b => c_sc[a] > c_sc[b] || (c_sc[a] == c_sc[b] && c_seq[a] < c_seq[b]) };
+		let take = min(k_ev, nre);
+		var pick int[>..] = [];
+		for r in 0..take { if c_sc[ord[r]] > 0 { pick.push(ord[r]); } }
+		sort(pick[..]) { a, b => c_seq[a] < c_seq[b] };
+		let per_ev = max(48, ev_cap / max(1, pick.len));
+		var line_b byte[>..] = [];
+		for ix in pick {
+			let id = c_ids[ix];
+			let tok_at = max(0, (ENTRIES[id].src_bytes - ENTRIES[id].len) / 4);
+			var hdr = str("@", tok_at, "t: ");
+			let room = ev_cap - ev_buf.len - hdr.len - 1;
+			if room < 24 { break; }
+			stream_best_line(entry_text(id), terms, min(per_ev, room), line_b);
+			if line_b.len == 0 { continue; }
+			if ev_buf.len > 0 { ev_buf.push('\n'); }
+			ev_buf.append(hdr[..]);
+			ev_buf.append(line_b[..]);
+			nhits += 1;
+		}
+	}
+	let tail_cap = max(24, rem_b - ev_buf.len);
+	var tchunks int[>..] = [];
+	var tgot = 0;
+	var tc = n - 1;
+	while tc >= 0 && tgot < tail_cap {
+		let cid = kfind(stream_ckey(sid, tc)[..]);
+		if cid >= 0 && ENTRIES[cid].len > 0 {
+			tchunks.push(cid);
+			tgot += ENTRIES[cid].len;
+		}
+		tc -= 1;
+	}
+	var raw_tail byte[>..] = [];
+	var ti2 = tchunks.len - 1;
+	while ti2 >= 0 {
+		raw_tail.append(entry_text(tchunks[ti2]));
+		ti2 -= 1;
+	}
+	var tail_sl const byte[:] = raw_tail[..];
+	if tail_sl.len > tail_cap {
+		var st0 = tail_sl.len - tail_cap;
+		while st0 < tail_sl.len - 16 && tail_sl[st0] != '\n' { st0 += 1; }
+		tail_sl = if st0 < tail_sl.len && tail_sl[st0] == '\n' { tail_sl[st0 + 1..] } else { tail_sl[tail_sl.len - tail_cap..] };
+	}
+	let act_b = sink_sl.len + ev_buf.len + tail_sl.len;
+	let act_tok = (act_b + 3) / 4;
+	let comp = if act_tok > 0 && tot_tok > act_tok { tot_tok / act_tok } else { 1 };
+	var out byte[>..] = [];
+	out.append(str("[atex stream ", sid, " · total=", tot_tok, "t · active=", act_tok, "/", btok, "t · comp=", comp, "x · chunks=", n, " · hits=", nhits, "]")[..]);
+	if sink_sl.len > 0 { out.append("\n[SINK]\n"); out.append(sink_sl); }
+	if ev_buf.len > 0 { out.append("\n[EVENTS]\n"); out.append(ev_buf[..]); }
+	if tail_sl.len > 0 { out.append("\n[TAIL]\n"); out.append(tail_sl); }
+	out
+}
 fn shell_fail(cmd const byte[:], msg const byte[:]) int {
 	write_stderr(str("[atex ", cmd, "] ", msg, "\n")[..]);
 	return 2;
@@ -5524,6 +5716,8 @@ fn run_shell_tool(av const byte[>..][:], at int, dir0 const byte[:]) int {
 	var have_text = false;
 	var file byte[>..] = [];
 	var prefix byte[>..] = [];
+	var sink byte[>..] = [];
+	var budget = 257;
 	var maxn = 50;
 	var i = at + 1;
 	while i < av.len {
@@ -5537,8 +5731,17 @@ fn run_shell_tool(av const byte[>..][:], at int, dir0 const byte[:]) int {
 			kb.append(av[i + 1]);
 			i += 2;
 		} else if a == "--k" && i + 1 < av.len {
-			if !(cmd == "search" || cmd == "where") { return shell_fail(cmd, str("unknown option: ", a)[..]); }
+			if !(cmd == "search" || cmd == "where" || cmd == "stream") { return shell_fail(cmd, str("unknown option: ", a)[..]); }
 			if !shell_opt_num(cmd, a, av[i + 1], 0, k) { return 2; }
+			i += 2;
+		} else if a == "--budget" && i + 1 < av.len {
+			if cmd != "stream" { return shell_fail(cmd, str("unknown option: ", a)[..]); }
+			if !shell_opt_num(cmd, a, av[i + 1], 32, budget) { return 2; }
+			i += 2;
+		} else if a == "--sink" && i + 1 < av.len {
+			if cmd != "stream" { return shell_fail(cmd, str("unknown option: ", a)[..]); }
+			sink.clear();
+			sink.append(av[i + 1]);
 			i += 2;
 		} else if a == "--max-chars" && i + 1 < av.len {
 			if !(cmd == "search" || cmd == "recall") { return shell_fail(cmd, str("unknown option: ", a)[..]); }
@@ -5566,19 +5769,19 @@ fn run_shell_tool(av const byte[>..][:], at int, dir0 const byte[:]) int {
 			lines.append(av[i + 1]);
 			i += 2;
 		} else if a == "--query" && i + 1 < av.len {
-			if cmd != "recall" { return shell_fail(cmd, str("unknown option: ", a)[..]); }
+			if !(cmd == "recall" || cmd == "stream") { return shell_fail(cmd, str("unknown option: ", a)[..]); }
 			query.clear();
 			query.append(av[i + 1]);
 			i += 2;
 		} else if a == "--text" && i + 1 < av.len {
-			if cmd != "remember" { return shell_fail(cmd, str("unknown option: ", a)[..]); }
+			if !(cmd == "remember" || cmd == "stream") { return shell_fail(cmd, str("unknown option: ", a)[..]); }
 			if file.len > 0 { return shell_fail(cmd, "pass either --text or --file"); }
 			text.clear();
 			text.append(av[i + 1]);
 			have_text = true;
 			i += 2;
 		} else if a == "--file" && i + 1 < av.len {
-			if cmd != "remember" { return shell_fail(cmd, str("unknown option: ", a)[..]); }
+			if !(cmd == "remember" || cmd == "stream") { return shell_fail(cmd, str("unknown option: ", a)[..]); }
 			if have_text { return shell_fail(cmd, "pass either --text or --file"); }
 			file.clear();
 			file.append(av[i + 1]);
@@ -5592,7 +5795,7 @@ fn run_shell_tool(av const byte[>..][:], at int, dir0 const byte[:]) int {
 			if cmd != "keys" { return shell_fail(cmd, str("unknown option: ", a)[..]); }
 			if !shell_opt_num(cmd, a, av[i + 1], 0, maxn) { return 2; }
 			i += 2;
-		} else if a == "--k" || a == "--max-chars" || a == "--page" || a == "--path" || a == "--lines" || a == "--query" || a == "--text" || a == "--file" || a == "--prefix" || a == "--max" || a == "--atex-dir" {
+		} else if a == "--k" || a == "--budget" || a == "--sink" || a == "--max-chars" || a == "--page" || a == "--path" || a == "--lines" || a == "--query" || a == "--text" || a == "--file" || a == "--prefix" || a == "--max" || a == "--atex-dir" {
 			return shell_fail(cmd, str("option ", a, " needs a value")[..]);
 		} else if a == "--" {
 			i += 1;
@@ -5642,6 +5845,22 @@ fn run_shell_tool(av const byte[>..][:], at int, dir0 const byte[:]) int {
 			}
 		}
 		return shell_emit(if cnt > 0 { res[..] } else { "(no matches)" });
+	}
+	if cmd == "stream" {
+		let sid = if pos.len > 0 { str(pos[..]) } else { str("default") };
+		if !valid_key(sid[..]) { return shell_fail(cmd, "invalid stream id"); }
+		if file.len > 0 {
+			text.clear();
+			if !read_file(file[..], text) { return shell_fail(cmd, str("cannot read ", file)[..]); }
+			have_text = true;
+		}
+		if sink.len > 0 || have_text {
+			if !kb_begin() { return 1; }
+			let okw = stream_append_raw(sid[..], sink[..], if have_text { text[..] } else { "" });
+			kb_unlock();
+			if !okw { write_stderr("[atex stream] could not write to the knowledge base directory\n"); return 1; }
+		}
+		return shell_emit(stream_window(sid[..], query[..], budget, if k == DEF_K { 4 } else { k })[..]);
 	}
 	if !valid_key(pos[..]) { return shell_fail(cmd, "invalid key"); }
 	if cmd == "recall" {
@@ -5716,11 +5935,11 @@ fn main() {
 	while i < av.len {
 		let a = av[i];
 		if a == "--version" || a == "-v" {
-			write_stdout("atex 0.5.1 (gold/helium-native)\n");
+			write_stdout("atex 0.5.2 (gold/helium-native)\n");
 			flush_stdout();
 			return;
 		} else if a == "--help" || a == "-h" || a == "help" {
-			write_stdout("atex 0.5.1 (gold/helium-native)\nUsage:\n  atex [serve] [--atex-dir <dir>]     Run MCP stdio server\n  atex init [project_dir] [--repo] [--atex-dir <dir>]  Index a project, optionally under its folder name\n  atex forget <key> [--atex-dir <dir>]  Remove an entry from the KB\n  atex compact [--prune-sessions] [--atex-dir <dir>]  Reclaim dead page bytes and optionally cap oversized session logs\n  atex install [--atex-dir <dir>] [--lean-startup] [--no-compact-window]  Wire Claude Code, Cursor, Windsurf, Gemini, Codex, Grok\n  atex uninstall                      Remove the wiring; knowledge bases stay\n  atex doctor                         Check the wiring\n  atex replay [projects_dir]          Model what each setting would have saved on your own Claude Code sessions\n  atex run \"<task>\" [--cut <tokens>] [--parts <n>] [--check \"<command>\"] [--allow-all] [-- <claude flags>]  Run a task in Claude Code in small parts, cutting context between them; --check runs your test command after every edit\n  atex stats [--atex-dir <dir>]       Print knowledge base statistics\n  atex search <query> [--k N] [--max-chars N] [--page N] [--exact] [--full] [--atex-dir <dir>]  Search the knowledge base\n  atex where <query> [--k N] [--path <prefix>] [--atex-dir <dir>]  Find files or use \"callers NAME ...\" with --path file.gold\n  atex recall <key> [--query <words>] [--lines a-b] [--max-chars N] [--atex-dir <dir>]  Print one entry, or only the matching lines\n  atex remember <key> [--text <fact> | --file <path>] [--atex-dir <dir>]  Save a fact; stdin is used when neither is set\n  atex keys [--prefix <prefix>] [--max N] [--atex-dir <dir>]  List knowledge base keys\n  atex bench <questions.tsv>          Measure answer recall and output size vs whole-file reads\n  atex update [--check] [--off | --on]  Install the newest signed release (atex serve checks once a day unless --off)\n  atex --selftest                     Run end-to-end TexGrid & byte-page self-test\n");
+			write_stdout("atex 0.5.2 (gold/helium-native)\nUsage:\n  atex [serve] [--atex-dir <dir>]     Run MCP stdio server\n  atex init [project_dir] [--repo] [--atex-dir <dir>]  Index a project, optionally under its folder name\n  atex forget <key> [--atex-dir <dir>]  Remove an entry from the KB\n  atex compact [--prune-sessions] [--atex-dir <dir>]  Reclaim dead page bytes and optionally cap oversized session logs\n  atex install [--atex-dir <dir>] [--lean-startup] [--no-compact-window]  Wire Claude Code, Cursor, Windsurf, Gemini, Codex, Grok\n  atex uninstall                      Remove the wiring; knowledge bases stay\n  atex doctor                         Check the wiring\n  atex replay [projects_dir]          Model what each setting would have saved on your own Claude Code sessions\n  atex run \"<task>\" [--cut <tokens>] [--parts <n>] [--check \"<command>\"] [--allow-all] [-- <claude flags>]  Run a task in Claude Code in small parts, cutting context between them; --check runs your test command after every edit\n  atex stats [--atex-dir <dir>]       Print knowledge base statistics\n  atex search <query> [--k N] [--max-chars N] [--page N] [--exact] [--full] [--atex-dir <dir>]  Search the knowledge base\n  atex where <query> [--k N] [--path <prefix>] [--atex-dir <dir>]  Find files or use \"callers NAME ...\" with --path file.gold\n  atex recall <key> [--query <words>] [--lines a-b] [--max-chars N] [--atex-dir <dir>]  Print one entry, or only the matching lines\n  atex remember <key> [--text <fact> | --file <path>] [--atex-dir <dir>]  Save a fact; stdin is used when neither is set\n  atex stream [id] [--sink <rules>] [--text <chunk> | --file <path>] [--query <words>] [--budget N] [--k N] [--atex-dir <dir>]  Fixed-budget active stream window over lossless byte-pages\n  atex keys [--prefix <prefix>] [--max N] [--atex-dir <dir>]  List knowledge base keys\n  atex bench <questions.tsv>          Measure answer recall and output size vs whole-file reads\n  atex update [--check] [--off | --on]  Install the newest signed release (atex serve checks once a day unless --off)\n  atex --selftest                     Run end-to-end TexGrid & byte-page self-test\n");
 			flush_stdout();
 			return;
 		} else if a == "--selftest" || a == "selftest" {
@@ -5753,7 +5972,7 @@ fn main() {
 			exit(run_update(av, i + 1));
 		} else if cmd.len == 0 && (a == "release-key" || a == "release-sign") {
 			exit(run_release(av, i));
-		} else if cmd.len == 0 && (a == "search" || a == "where" || a == "recall" || a == "remember" || a == "keys") {
+		} else if cmd.len == 0 && (a == "search" || a == "where" || a == "recall" || a == "remember" || a == "keys" || a == "stream") {
 			var own byte[>..][>..] = [];
 			for x in av { own.push(str(x)); }
 			exit(run_shell_tool(own[..], i, dir[..]));
@@ -5827,14 +6046,14 @@ fn main() {
 			var out byte[>..] = [];
 			out.append("{\"jsonrpc\":\"2.0\",");
 			write_id(out, d, id_node);
-			out.append(",\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"atex-gold\",\"version\":\"0.5.1\"}}}\n");
+			out.append(",\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"atex-gold\",\"version\":\"0.5.2\"}}}\n");
 			write_stdout(out[..]);
 			flush_stdout();
 		} else if m == "tools/list" {
 			var out byte[>..] = [];
 			out.append("{\"jsonrpc\":\"2.0\",");
 			write_id(out, d, id_node);
-			out.append(",\"result\":{\"tools\":[{\"name\":\"atex_search\",\"description\":\"Search local entries before reading files. Returns excerpts, line numbers and the next page. Set full=true for wider context and duplicate keys, exact=true for literal matches.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search keywords\"},\"k\":{\"type\":\"integer\",\"default\":3},\"max_chars\":{\"type\":\"integer\",\"default\":600},\"page\":{\"type\":\"integer\",\"default\":1},\"full\":{\"type\":\"boolean\",\"default\":false},\"exact\":{\"type\":\"boolean\",\"default\":false}},\"required\":[\"query\"]}},{\"name\":\"atex_where\",\"description\":\"Find files, then atex_recall(key, query). For direct callers use query='callers NAME ...' with the indexed .gold or .amni path.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\",\"default\":3},\"path\":{\"type\":\"string\",\"description\":\"Folder prefix or exact caller file\"}},\"required\":[\"query\"]}},{\"name\":\"atex_recall\",\"description\":\"Exact-key lookup in the atex knowledge base. Returns the stored text, or the line range given by lines=a-b (as shown by atex_search). Truncated output names the exact remaining line range.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"max_chars\":{\"type\":\"integer\",\"default\":2400},\"lines\":{\"type\":\"string\",\"description\":\"Line range a-b\"},\"query\":{\"type\":\"string\",\"description\":\"Return only the lines in this entry that match\"}},\"required\":[\"key\"]}},{\"name\":\"atex_remember\",\"description\":\"Persist a learned fact to the atex knowledge base under namespace manual::.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"key\",\"text\"]}},{\"name\":\"atex_forget\",\"description\":\"Delete an entry from the atex knowledge base by key.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}},\"required\":[\"key\"]}},{\"name\":\"atex_list_keys\",\"description\":\"List keys in the atex KB matching a prefix.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\",\"default\":\"\"},\"max\":{\"type\":\"integer\",\"default\":50}}}},{\"name\":\"atex_stats\",\"description\":\"Get atex KB statistics and unbiased context tracker report path for the current conversation.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}\n");
+			out.append(",\"result\":{\"tools\":[{\"name\":\"atex_search\",\"description\":\"Search local entries before reading files. Returns excerpts, line numbers and the next page. Set full=true for wider context and duplicate keys, exact=true for literal matches.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search keywords\"},\"k\":{\"type\":\"integer\",\"default\":3},\"max_chars\":{\"type\":\"integer\",\"default\":600},\"page\":{\"type\":\"integer\",\"default\":1},\"full\":{\"type\":\"boolean\",\"default\":false},\"exact\":{\"type\":\"boolean\",\"default\":false}},\"required\":[\"query\"]}},{\"name\":\"atex_where\",\"description\":\"Find files, then atex_recall(key, query). For direct callers use query='callers NAME ...' with the indexed .gold or .amni path.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"k\":{\"type\":\"integer\",\"default\":3},\"path\":{\"type\":\"string\",\"description\":\"Folder prefix or exact caller file\"}},\"required\":[\"query\"]}},{\"name\":\"atex_recall\",\"description\":\"Exact-key lookup in the atex knowledge base. Returns the stored text, or the line range given by lines=a-b (as shown by atex_search). Truncated output names the exact remaining line range.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"max_chars\":{\"type\":\"integer\",\"default\":2400},\"lines\":{\"type\":\"string\",\"description\":\"Line range a-b\"},\"query\":{\"type\":\"string\",\"description\":\"Return only the lines in this entry that match\"}},\"required\":[\"key\"]}},{\"name\":\"atex_remember\",\"description\":\"Persist a learned fact to the atex knowledge base under namespace manual::.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"key\",\"text\"]}},{\"name\":\"atex_stream\",\"description\":\"Fixed-budget active context ring ([SINK] + TexGrid [EVENTS] + rolling [TAIL]) backed by lossless ATEXKB01 byte-pages across multi-million-token streams.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"stream\":{\"type\":\"string\",\"default\":\"default\"},\"sink\":{\"type\":\"string\",\"description\":\"Pinned attention-sink rules or header\"},\"append\":{\"type\":\"string\",\"description\":\"New stream text chunk to ingest losslessly\"},\"query\":{\"type\":\"string\",\"description\":\"Live query to splice buried critical events into [EVENTS]\"},\"budget\":{\"type\":\"integer\",\"default\":257},\"k\":{\"type\":\"integer\",\"default\":4}}}},{\"name\":\"atex_forget\",\"description\":\"Delete an entry from the atex knowledge base by key.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"}},\"required\":[\"key\"]}},{\"name\":\"atex_list_keys\",\"description\":\"List keys in the atex KB matching a prefix.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"prefix\":{\"type\":\"string\",\"default\":\"\"},\"max\":{\"type\":\"integer\",\"default\":50}}}},{\"name\":\"atex_stats\",\"description\":\"Get atex KB statistics and unbiased context tracker report path for the current conversation.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}\n");
 			write_stdout(out[..]);
 			flush_stdout();
 		} else if m == "ping" {
@@ -5976,6 +6195,28 @@ fn main() {
 			} else if tname == "atex_stats" {
 				let txt = format_stats_line();
 				send_ok_text(d, id_node, txt[..], false);
+			} else if tname == "atex_stream" {
+				let sv, oks = json::as_string(d, json::member(d, args_node, "stream"));
+				let sid = if oks && sv.len > 0 { sv } else { "default" };
+				let skv, oksk = json::as_string(d, json::member(d, args_node, "sink"));
+				let apv, okap = json::as_string(d, json::member(d, args_node, "append"));
+				let qv, okq = json::as_string(d, json::member(d, args_node, "query"));
+				let bv, okb = json::as_i64(d, json::member(d, args_node, "budget"));
+				let kv, okk = json::as_i64(d, json::member(d, args_node, "k"));
+				if !valid_key(sid) {
+					send_err(d, id_node, -32602, "tool atex_stream invalid input: invalid stream id");
+				} else if (oksk && skv.len > 0) || (okap && apv.len > 0) {
+					if !kb_begin() {
+						send_err(d, id_node, -32000, "knowledge base is busy or read-only; nothing was written");
+					} else {
+						let okw = stream_append_raw(sid, if oksk { skv } else { "" }, if okap { apv } else { "" });
+						kb_unlock();
+						if okw { send_ok_text(d, id_node, stream_window(sid, if okq { qv } else { "" }, if okb { bv } else { 257 }, if okk { kv } else { 4 })[..], false); }
+						else { send_err(d, id_node, -32000, "could not write to the knowledge base directory"); }
+					}
+				} else {
+					send_ok_text(d, id_node, stream_window(sid, if okq { qv } else { "" }, if okb { bv } else { 257 }, if okk { kv } else { 4 })[..], false);
+				}
 			} else {
 				send_err(d, id_node, -32601, str("unknown tool: ", tname)[..]);
 			}

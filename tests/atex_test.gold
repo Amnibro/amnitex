@@ -738,8 +738,29 @@ fn test_shell() {
 	check("shell recall rejects a bad key", run_shell(str("recall ", quote("../x"), " --atex-dir ", quote(kb[..]))[..]) == 2 && has(slurp(str(T, "/se")[..])[..], "invalid key"));
 	check("shell remember rejects a bad key", run_shell(str("remember ", quote("../x"), " --text nope --atex-dir ", quote(kb[..]))[..]) == 2);
 	check("shell recall rejects a bad line range", run_shell(str("recall project::pkg/db.py --lines 9-2 --atex-dir ", quote(kb[..]))[..]) == 2 && has(slurp(str(T, "/se")[..])[..], "lines must be"));
-	check("help lists the shell commands", run_shell("--help") == 0 && has(slurp(so[..])[..], "atex search") && has(slurp(so[..])[..], "atex remember") && has(slurp(so[..])[..], "atex keys"));
-	check("doctor prints the shell commands for this session", at_home(hm[..], "doctor") == 0 && has(slurp(str(T, "/last")[..])[..], "atex search \"<words>\"") && has(slurp(str(T, "/last")[..])[..], "atex remember"));
+	check("help lists the shell commands", run_shell("--help") == 0 && has(slurp(so[..])[..], "atex search") && has(slurp(so[..])[..], "atex remember") && has(slurp(so[..])[..], "atex stream") && has(slurp(so[..])[..], "atex keys"));
+	check("doctor prints the shell commands for this session", at_home(hm[..], "doctor") == 0 && has(slurp(str(T, "/last")[..])[..], "atex search \"<words>\"") && has(slurp(str(T, "/last")[..])[..], "atex stream"));
+}
+fn test_stream() {
+	let root = str(T, "/stream");
+	tree(root[..]);
+	let kb = str(root, "/kb");
+	let so = str(T, "/so");
+	run_shell(str("init ", quote(root[..]), " --atex-dir ", quote(kb[..]))[..]);
+	var big byte[>..] = [];
+	for i in 0..300 {
+		big.append(str("EVENT_KEY_", i, " = VAULT_CODE_", i * 7 + 3, " critical dispatch token\n")[..]);
+		for j in 0..12 { big.append(str("ambient telemetry filler frame ", i, "_", j, " steady nominal flow\n")[..]); }
+	}
+	let sf = str(root, "/endurance.log");
+	write_file(sf[..], big[..]);
+	check("shell stream ingests multi-chunk log with sink", run_shell(str("stream merc --sink ", quote("LAW_ZERO_SAFE_77"), " --file ", quote(sf[..]), " --budget 128 --atex-dir ", quote(kb[..]))[..]) == 0 && has(slurp(so[..])[..], "LAW_ZERO_SAFE_77") && has(slurp(so[..])[..], "/128t"));
+	let q0 = one(kb[..], "atex_stream", "{\"stream\":\"merc\",\"query\":\"EVENT_KEY_7\",\"budget\":128,\"k\":3}");
+	let q280 = one(kb[..], "atex_stream", "{\"stream\":\"merc\",\"query\":\"EVENT_KEY_287\",\"budget\":128,\"k\":3}");
+	check("MCP stream recalls 1st and 288th critical events beyond 257-slot limit", has(q0[..], "VAULT_CODE_52") && has(q280[..], "VAULT_CODE_2012") && has(q280[..], "LAW_ZERO_SAFE_77") && has(q280[..], "[TAIL]"));
+	check("shell stream query matches MCP stream output", run_shell(str("stream merc --query EVENT_KEY_287 --budget 128 --k 3 --atex-dir ", quote(kb[..]))[..]) == 0 && same_out(slurp(so[..])[..], q280[..]));
+	let w_clean = where(kb[..], "POOL_SIZE", "");
+	check("stream chunks do not pollute project where lookup", has(w_clean[..], "project::pkg/db.py") && !has(w_clean[..], "stream::"));
 }
 fn test_hybrid() {
 	let root = str(T, "/hybrid");
@@ -1067,6 +1088,7 @@ fn main() {
 	test_page_safety();
 	test_gears();
 	test_shell();
+	test_stream();
 	test_hybrid();
 	test_versions(av[2]);
 	run_command(str("rm -rf ", quote(T[..]))[..]);

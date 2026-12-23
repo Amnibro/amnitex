@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## [0.5.2] — 2026-12-23
+
+### Added
+
+- `atex_stream` (MCP) and `atex stream` (CLI): fixed-budget `[SINK] + [EVENTS] + [TAIL]` active context ring backed by lossless `ATEXKB01` byte-pages with binary-searched chunk counts (zero `TexGrid` rebuilds across multi-million-token streams) and ephemeral-key isolation from project search.
+- `atex replay` now models `compact at 145K (half 290K)` and `compact at 290K` directly alongside baseline, `atex full`, `atex full + 290K`, and `atex full + /clear +80K`.
+
+### Changed
+
+- Streamlined `README.md` (`366 -> 174` lines) with exact SVG charts (`docs/merc-atex-memory.svg`, `docs/session-replay.svg`), Merc-ATEX architecture diagram (`docs/merc-atex-stream.jpg`), and updated benchmark tables in `bench/results.md`.
+
 ## [0.5.1] — 2026-12-22
 
 ### Fixed
